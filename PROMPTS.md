@@ -57,3 +57,23 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 ### Prompt 8
 
 > push these to https://github.com/swapravo/aa and also log every prompt that i pass
+
+### 2026-12-15 12:01
+
+> lets build the invoker of tools and the description for the tools:
+> 
+> 1. what is the tool about
+> 2. when is the tool supposed to be invoked
+> 3. what is the input for the tool
+> 4. what is the output for the tool -- contract wise
+
+### 2026-12-15 12:05
+
+> lets build the system prompt for this kind of a applet
+> 
+> 1. use prompt enginerring to build a security vulnerability testing agent and feed it to the llm evreytime
+> 2. now that we have a fixed set of tools, let make the i/o contracts available in parse llm response function so that it rejects malformed outputs from the llm
+
+### 2026-12-15 12:08
+
+> commit and push automatically after every prompt

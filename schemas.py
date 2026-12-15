@@ -148,18 +148,35 @@ class DetectionResult:
     findings: list[Finding] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, d: dict) -> "DetectionResult":
+    def from_dict(cls, d: dict, strict: bool = True) -> "DetectionResult":
+        """strict=True also rejects keys the contract does not define."""
         if not isinstance(d, dict) or not isinstance(d.get("findings"), list):
             raise ContractError('output must be an object with a "findings" list')
-        try:
-            return cls([Finding(f["kind"], list(f["line_numbers"])) for f in d["findings"]])
-        except (KeyError, TypeError) as e:
-            raise ContractError(f"bad finding: {e!r}") from e
+        if strict and set(d) != {"findings"}:
+            raise ContractError(f'unexpected top-level keys {sorted(set(d) - {"findings"})}; '
+                                'the only allowed key is "findings"')
+        out = []
+        for i, f in enumerate(d["findings"]):
+            if not isinstance(f, dict):
+                raise ContractError(f"findings[{i}] must be an object")
+            if strict and set(f) != {"kind", "line_numbers"}:
+                raise ContractError(f'findings[{i}] must have exactly "kind" and "line_numbers", '
+                                    f"got {sorted(f)}")
+            try:
+                ln = f["line_numbers"]
+                if not isinstance(ln, list):
+                    raise ContractError("line_numbers must be a list")
+                out.append(Finding(f["kind"], ln))
+            except KeyError as e:
+                raise ContractError(f"findings[{i}] is missing {e}") from e
+            except ContractError as e:
+                raise ContractError(f"findings[{i}]: {e}") from e
+        return cls(out)
 
     @classmethod
-    def from_json(cls, s: str) -> "DetectionResult":
+    def from_json(cls, s: str, strict: bool = True) -> "DetectionResult":
         """Parse model output. Tolerates a ```json fenced block around the JSON."""
-        return cls.from_dict(_loads(_strip_fences(s)))
+        return cls.from_dict(_loads(_strip_fences(s)), strict)
 
     def validate_against(self, inp: FunctionInput) -> "DetectionResult":
         """Reject findings that point at lines the function does not contain."""
