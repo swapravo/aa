@@ -83,3 +83,82 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 > now that we have this ecosystem of tools, klets complete the harness that we have built so that we can give a small vulnerable file and it points out every bug in it
 > 
 > this way build a harness out  of it.
+
+### 2026-12-15 12:13
+
+> please build me a skill file for this agent for the finding of vulnerabilities:
+> 
+> <pasted_content id="8590">
+> Injection, input handling, secrets and data exposure (12 min)
+> These weaknesses account for a large share of real incidents, and each one is a specific source meeting a specific sink. Knowing the shape is most of finding it.
+> What is a CWE?
+> CWE (Common Weakness Enumeration) is MITRE’s public catalogue of software weakness types, each with a stable ID: CWE-89 is SQL injection, CWE-22 path traversal. A CVE is one specific bug in one product; a CWE is the kind of mistake behind it. Every finding carries one (Topic 50).
+> 
+> * a. SQL injection (CWE-89) — Request data concatenated or formatted into SQL. Fixed by parameters, not by escaping by hand. Watch for ORMs used with raw-SQL escape hatches (`text()`, `.raw()`, `extra()`).
+> * b. Path traversal (CWE-22) — A user-supplied name joined onto a base directory with no check that the result stays inside it. `os.path.join` discards the base entirely if the second argument is absolute. The fix is to resolve the path and compare it to the resolved base.
+> * c. Unsafe deserialisation (CWE-502) — `pickle.loads`, `yaml.load` with an unsafe loader, or similar, on data an attacker can supply: a cookie, an upload, a message. Deserialising can execute code. Use data-only formats (JSON) or safe loaders.
+> * d. Hardcoded secrets (CWE-798) — Keys, tokens and passwords in source, config or tests, including a committed `.env` file, database and Redis connection strings, and deployment keys in CI files. Severity depends on whether the value looks live, but every one is a finding: it is in git history for good, and needs rotating, not just deleting. Logging a secret (CWE-532) is a second, separate finding.
+> * e. Cross-site scripting and other browser attacks — User input rendered into HTML without escaping (CWE-79), often through a template’s “safe” or raw filter or `innerHTML`. Its neighbours: state-changing forms with no CSRF token (CWE-352) and redirects to a URL taken from the request (CWE-601).
+> * f. Missing input validation — Form and API fields accepted without type, length or range checks (CWE-20), or a request body copied straight onto a model so a user can set fields like `role` or `is_admin` (mass assignment, CWE-915).
+> * g. Unrestricted file upload — Uploads saved with no check on type, size or name, served from a public path, or never scanned (CWE-434). Combined with a traversal bug, an upload can overwrite code.
+> * h. Prompt injection in the app’s own AI features — If the reviewed app calls an LLM, user input concatenated into its prompt is a source, and the model’s output reaching SQL, a shell or HTML is a sink (CWE-1427). Same source-to-sink shape, new sink.
+> * i. Sensitive data in responses and errors — Personal or internal data returned by an API that didn’t need it (CWE-200), or stack traces and SQL errors shown to users (CWE-209). Personal data in logs is compliance’s finding; data leaving through the response is the checker’s.
+> 
+> 48
+> Race conditions: TOCTOU, locks and async (10 min)
+> A race condition is a correct sequence of steps that becomes wrong when something else runs in between. Reviewing for races means asking, at every check: could the world change before the act?
+> 
+> * a. TOCTOU (CWE-367) — Time-of-check to time-of-use: `if os.path.exists(p): open(p)`, or checking a permission and then acting on a file someone can swap. The fix is to act atomically (open with flags that fail if it exists, operate on file descriptors) rather than check first.
+> * b. Missing locks and transactions (CWE-362) — Read a counter, add one, write it back; check a slot is free, then book it. Two requests interleave and both succeed. In the clinic app, two patients can be double-booked into one appointment slot. The fix is a lock, a transaction with the right isolation, or a unique constraint the database enforces.
+> * c. Async races — In async code, every `await` is a point where other tasks run. Shared state read before an await and written after it can be stale. Single-threaded doesn’t mean race-free.
+> * d. Why models find these hard — There is no dangerous call to spot; the bug is in the ordering. The checker’s prompt asks for check-then-act sequences on shared resources explicitly, and the seeds give you something to measure that against.
+> * e. Non-idempotent writes — A retried or double-submitted request creates a second booking, charge or record, because the endpoint has no idempotency key or unique constraint. Not strictly a race, but the same question: what happens if this runs twice?
+> 
+> 49
+> Access-control, logic and configuration bugs (8 min)
+> Access-control, logic and configuration bugs are the hardest class for any scanner, because nothing in the code is wrong on its own. The checker needs to know what the code is supposed to enforce, which is where Chapter 4’s app-context server pays off.
+> 
+> * a. Broken object-level authorisation (CWE-639) — The route checks you’re logged in, but not that the patient you asked for is yours. Change the ID in the URL and read someone else’s record. Often called IDOR.
+> * b. Missing authentication on a route (CWE-306) — A decorator removed or forgotten, as in the `vendored` seed. Easy to miss in a large diff; obvious once you compare the route against its intended policy.
+> * c. Wrong conditions — An `or` that should be an `and`, an inverted role check, an off-by-one on a limit, a default that fails open. Each is a one-character change with a large effect.
+> * d. Give it the intended policy — The checker can’t know `/patients/<id>` should be owner-only unless something says so. `get_route_policy` from Chapter 4 says so; a logic finding cites it.
+> * e. Weak authentication — Tokens decoded without verifying the signature or expiry (CWE-347), passwords hashed with a fast or unsalted hash (CWE-916), or login logic that can be bypassed (CWE-287). Missing auth is no check; this is a check that doesn’t hold.
+> * f. High-impact actions with no approval step — Bulk deletes, role changes or data exports that run on a single request, with no confirmation or second approver where the route policy requires one.
+> * g. Missing audit logging — Security-relevant actions (login, permission change, export, delete) that leave no record of who did what and when (CWE-778). Without it, an incident can’t be reconstructed.
+> * h. Resource exhaustion and abuse — No rate limit on login, OTP or signup, which lets bots guess or spam (CWE-307); queries without pagination, uploads without size limits, or regexes that backtrack on crafted input (CWE-770, CWE-1333). These show up as latency and load problems long before anyone calls them security bugs.
+> * i. Insecure configuration in infrastructure files — Diffs to Dockerfiles, Compose files and config: debug mode on in production (CWE-489), services bound to `0.0.0.0` or databases and Redis with ports published to the host, and CORS that allows any origin with credentials (CWE-942).
+> </pasted_content id="8590">
+
+### 2026-12-15 12:14
+
+> <task-notification>
+> <task-id>b4kt5h9jx</task-id>
+> <tool-use-id>toolu_018JyYBwh7JzZA8j2fqpbVhs</tool-use-id>
+> <output-file>/private/tmp/claude-501/-Users-swapravo-Documents-projects-agentic-ai/a68ec7eb-f7a3-4cbb-93f8-18b3c7e6b52d/tasks/b4kt5h9jx.output</output-file>
+> <status>completed</status>
+> <summary>Background command "Run the harness on the sample file with a real model" completed (exit code 0)</summary>
+> </task-notification>
+
+### 2026-12-15 12:14
+
+> <task-notification>
+> <task-id>bbsppz2xl</task-id>
+> <tool-use-id>toolu_01NHFT8o4i8vtzqBXenFbrzk</tool-use-id>
+> <output-file>/private/tmp/claude-501/-Users-swapravo-Documents-projects-agentic-ai/a68ec7eb-f7a3-4cbb-93f8-18b3c7e6b52d/tasks/bbsppz2xl.output</output-file>
+> <status>completed</status>
+> <summary>Monitor "wait for harness run to finish" stream ended</summary>
+> <event>harness run finished</event>
+> If this event is something the user would act on now, send a PushNotification. Routine or benign output doesn't need one.
+> </task-notification>
+
+### 2026-12-15 12:14
+
+> <task-notification>
+> <task-id>bvwv6jvd6</task-id>
+> <tool-use-id>toolu_01Jm9JtLSYNvUqmrUhBdRJWU</tool-use-id>
+> <output-file>/private/tmp/claude-501/-Users-swapravo-Documents-projects-agentic-ai/a68ec7eb-f7a3-4cbb-93f8-18b3c7e6b52d/tasks/bvwv6jvd6.output</output-file>
+> <status>completed</status>
+> <summary>Monitor "harness run on vulnerable.py finishing" stream ended</summary>
+> <event>harness run finished</event>
+> If this event is something the user would act on now, send a PushNotification. Routine or benign output doesn't need one.
+> </task-notification>

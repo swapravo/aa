@@ -60,11 +60,12 @@ class UnitReport:
 
 def analyze_unit(client: LLMClient, inp: FunctionInput, allowed_tools: set[str],
                  max_tool_rounds: int = 6, max_rejections: int = 3,
-                 max_tokens: int = 6000, log=lambda msg: None) -> UnitReport:
+                 max_tokens: int = 6000, use_skill: bool = True,
+                 log=lambda msg: None) -> UnitReport:
     """Review one function. Never raises: failures come back in UnitReport.error."""
     t0 = time.monotonic()
     rep = UnitReport(inp.name or "?", inp.lines[0].line, inp.lines[-1].line)
-    messages = build_messages(inp)
+    messages = build_messages(inp, use_skill)
     rounds, budget_notice_sent = 0, False
 
     def done(error: str | None = None) -> UnitReport:
@@ -151,7 +152,8 @@ class FileReport:
 
 def review_file(path: str | Path, client: LLMClient, allowed_tools: set[str] = READ_ONLY_TOOLS,
                 workers: int = 2, max_tool_rounds: int = 6, max_tokens: int = 6000,
-                progress=lambda msg: None, verbose: bool = False) -> FileReport:
+                progress=lambda msg: None, verbose: bool = False,
+                use_skill: bool = True) -> FileReport:
     path = Path(path).resolve()
     if not path.is_file():
         raise FileNotFoundError(f"no such file: {path}")
@@ -163,7 +165,8 @@ def review_file(path: str | Path, client: LLMClient, allowed_tools: set[str] = R
 
     def work(inp: FunctionInput) -> UnitReport:
         log = (lambda m: progress(f"    {inp.name}: {m}")) if verbose else (lambda m: None)
-        rep = analyze_unit(client, inp, allowed_tools, max_tool_rounds, max_tokens=max_tokens, log=log)
+        rep = analyze_unit(client, inp, allowed_tools, max_tool_rounds, max_tokens=max_tokens,
+                           use_skill=use_skill, log=log)
         with lock:
             counter[0] += 1
             n = counter[0]
@@ -253,6 +256,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-tool-rounds", type=int, default=6, help="tool-use rounds per function")
     ap.add_argument("--timeout", type=float, default=120, help="seconds per model call attempt")
     ap.add_argument("--allow-run", action="store_true", help="also let the model call run_command")
+    ap.add_argument("--no-skill", action="store_true", help="leave the vulnerability-review skill out of the prompt")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     ap.add_argument("--expected", metavar="FILE", help="answer key (output-contract JSON) to score against")
     ap.add_argument("-v", "--verbose", action="store_true", help="show tool calls and rejected replies")
@@ -268,7 +272,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         rep = review_file(args.file, client, allowed, args.workers, args.max_tool_rounds,
-                          progress=progress, verbose=args.verbose)
+                          progress=progress, verbose=args.verbose, use_skill=not args.no_skill)
     except FileNotFoundError as e:
         sys.exit(str(e))
 
