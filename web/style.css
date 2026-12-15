@@ -108,7 +108,7 @@ h1 { margin: 0 0 18px; font: 500 clamp(2rem, 5.4vw, 3.3rem)/1.08 var(--serif); l
 .kinds b { font-family: var(--mono); margin-left: 4px; }
 
 .findings { list-style: none; margin: 0; padding: 0; display: grid; gap: 14px; counter-reset: f; }
-.finding { background: var(--card); border: 1px solid var(--line); border-left: 4px solid var(--accent); border-radius: var(--radius); overflow: hidden; }
+.finding { background: var(--card); border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; }
 .finding-head { padding: 16px 18px 12px; }
 .finding-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px 12px; }
 .finding-title { margin: 0; font: 600 1.1rem/1.3 var(--sans); }
@@ -120,7 +120,7 @@ h1 { margin: 0 0 18px; font: 500 clamp(2rem, 5.4vw, 3.3rem)/1.08 var(--serif); l
 .code .row { display: grid; grid-template-columns: 52px 1fr; min-width: max-content; }
 .code .n { text-align: right; padding-right: 14px; color: var(--code-line); user-select: none; }
 .code .t { white-space: pre; padding-right: 18px; }
-.code .row { background: rgba(194, 50, 29, .16); box-shadow: inset 3px 0 0 var(--accent); }
+.code .row { background: rgba(194, 50, 29, .22); }
 
 .clean { background: var(--ok-soft); border: 1px solid #bfdfcb; border-radius: var(--radius); padding: 20px 22px; color: #164f31; }
 .clean-title { margin: 0 0 4px; font: 500 1.3rem var(--serif); }
