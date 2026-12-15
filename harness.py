@@ -60,7 +60,7 @@ class UnitReport:
 
 def analyze_unit(client: LLMClient, inp: FunctionInput, allowed_tools: set[str],
                  max_tool_rounds: int = 6, max_rejections: int = 3,
-                 max_tokens: int = 6000, use_skill: bool = True,
+                 max_tokens: int = 6000, use_skill: bool = True, deadline: float | None = None,
                  log=lambda msg: None) -> UnitReport:
     """Review one function. Never raises: failures come back in UnitReport.error."""
     t0 = time.monotonic()
@@ -73,6 +73,8 @@ def analyze_unit(client: LLMClient, inp: FunctionInput, allowed_tools: set[str],
         return rep
 
     while True:
+        if deadline is not None and time.monotonic() > deadline:
+            return done("the scan's time limit was reached before this function was reviewed")
         out_of_rounds = rounds >= max_tool_rounds
         if out_of_rounds and not budget_notice_sent:
             messages.append({"role": "user", "content":
@@ -153,11 +155,12 @@ class FileReport:
 def review_file(path: str | Path, client: LLMClient, allowed_tools: set[str] = READ_ONLY_TOOLS,
                 workers: int = 2, max_tool_rounds: int = 6, max_tokens: int = 6000,
                 progress=lambda msg: None, verbose: bool = False,
-                use_skill: bool = True) -> FileReport:
+                use_skill: bool = True, time_limit: float | None = None) -> FileReport:
     path = Path(path).resolve()
     if not path.is_file():
         raise FileNotFoundError(f"no such file: {path}")
     t0 = time.monotonic()
+    deadline = t0 + time_limit if time_limit else None
     tools.set_root(path.parent)  # the model's read-only tools can see the file's folder
     units = extract_units(path, root=path.parent)
     source = {i + 1: t for i, t in enumerate(path.read_text(errors="replace").splitlines())}
@@ -166,7 +169,7 @@ def review_file(path: str | Path, client: LLMClient, allowed_tools: set[str] = R
     def work(inp: FunctionInput) -> UnitReport:
         log = (lambda m: progress(f"    {inp.name}: {m}")) if verbose else (lambda m: None)
         rep = analyze_unit(client, inp, allowed_tools, max_tool_rounds, max_tokens=max_tokens,
-                           use_skill=use_skill, log=log)
+                           use_skill=use_skill, deadline=deadline, log=log)
         with lock:
             counter[0] += 1
             n = counter[0]
@@ -256,6 +259,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-tool-rounds", type=int, default=6, help="tool-use rounds per function")
     ap.add_argument("--timeout", type=float, default=120, help="seconds per model call attempt")
     ap.add_argument("--allow-run", action="store_true", help="also let the model call run_command")
+    ap.add_argument("--time-limit", type=float, default=None, help="stop starting new work after this many seconds")
     ap.add_argument("--no-skill", action="store_true", help="leave the vulnerability-review skill out of the prompt")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     ap.add_argument("--expected", metavar="FILE", help="answer key (output-contract JSON) to score against")
@@ -272,7 +276,7 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         rep = review_file(args.file, client, allowed, args.workers, args.max_tool_rounds,
-                          progress=progress, verbose=args.verbose, use_skill=not args.no_skill)
+                          progress=progress, verbose=args.verbose, use_skill=not args.no_skill, time_limit=args.time_limit)
     except FileNotFoundError as e:
         sys.exit(str(e))
 

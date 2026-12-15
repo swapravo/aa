@@ -1,0 +1,90 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Python vulnerability scanner</title>
+  <meta name="description" content="Upload a Python file and get a list of its security vulnerabilities, with the exact lines.">
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect x=%273%27 y=%273%27 width=%2710%27 height=%2710%27 rx=%271.5%27 fill=%27%23c2321d%27/%3E%3C/svg%3E">
+  <link rel="stylesheet" href="/static/style.css">
+  <script src="/static/app.js" defer></script>
+</head>
+<body>
+  <header class="top">
+    <div class="wrap top-inner">
+      <span class="mark" aria-hidden="true"></span>
+      <span class="brand">Vulnscan</span>
+      <span class="tag">Python security review</span>
+    </div>
+  </header>
+
+  <main class="wrap">
+    <section class="hero" aria-labelledby="h1">
+      <p class="eyebrow">Static review, function by function</p>
+      <h1 id="h1">Find the vulnerabilities in your Python file.</h1>
+      <p class="lede">Drop in a <code>.py</code> file. Every function is reviewed for injection, hardcoded secrets,
+        unsafe deserialisation, weak crypto and more, and each finding points to the exact lines.</p>
+    </section>
+
+    <section id="upload" class="panel" aria-label="Upload">
+      <div id="drop" class="drop" tabindex="-1">
+        <input id="file" type="file" accept=".py,text/x-python" hidden>
+        <div class="drop-icon" aria-hidden="true">
+          <svg width="28" height="28" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M14 3H7a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V8z"/><path d="M14 3v5h5"/><path d="M12 17v-5"/><path d="m9.5 14.5 2.5-2.5 2.5 2.5"/></svg>
+        </div>
+        <p class="drop-title">Drop a Python file here</p>
+        <p class="drop-sub"><button type="button" id="choose" class="link">Choose a file</button>
+          or <button type="button" id="sample" class="link">try the sample</button>
+          <span class="muted">&middot; <span id="limit">.py up to 200 KB</span></span></p>
+      </div>
+
+      <div id="picked" class="picked" hidden>
+        <div class="chip">
+          <span class="chip-name" id="picked-name"></span>
+          <span class="chip-size" id="picked-size"></span>
+        </div>
+        <div class="actions">
+          <button type="button" id="remove" class="btn ghost">Remove</button>
+          <button type="button" id="scan" class="btn primary">Scan file</button>
+        </div>
+      </div>
+
+      <p id="error" class="notice error" role="alert" hidden></p>
+    </section>
+
+    <section id="progress" class="panel progress" aria-live="polite" hidden>
+      <div class="progress-head">
+        <p id="progress-title" class="progress-title">Starting</p>
+        <p id="progress-count" class="progress-count"></p>
+      </div>
+      <div class="bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" id="bar"><span id="bar-fill"></span></div>
+      <ul id="feed" class="feed"></ul>
+    </section>
+
+    <section id="results" class="results" hidden aria-labelledby="results-title">
+      <div class="summary">
+        <div>
+          <h2 id="results-title" class="summary-title"></h2>
+          <p id="summary-sub" class="summary-sub"></p>
+        </div>
+        <div class="actions">
+          <button type="button" id="download" class="btn ghost">Download JSON</button>
+          <button type="button" id="again" class="btn primary">Scan another file</button>
+        </div>
+      </div>
+      <p id="incomplete" class="notice warn" hidden></p>
+      <ul id="kinds" class="kinds"></ul>
+      <ol id="findings" class="findings"></ol>
+      <div id="clean" class="clean" hidden>
+        <p class="clean-title">No vulnerabilities found.</p>
+        <p>That is what this review found, not a guarantee. Logic bugs and issues that span several files are easy to miss, so treat it as a first pass.</p>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot wrap">
+    <p>Your file's code is sent to a language model (<span id="model">…</span>) through OpenRouter to be reviewed. It is never executed and is deleted after the scan.</p>
+    <p>An automated review can miss real bugs and report false ones. It does not replace a manual security review.</p>
+  </footer>
+</body>
+</html>
