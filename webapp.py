@@ -28,6 +28,7 @@ Design notes
 from __future__ import annotations
 
 import logging
+import os
 import re
 import shutil
 import tempfile
@@ -58,7 +59,8 @@ MAX_BYTES = 200_000       # largest upload
 MAX_UNITS = 80            # functions per file; keeps one upload from burning the whole budget
 MAX_PENDING = 5           # queued + running scans
 JOB_TTL_SECONDS = 3600
-SCAN_TIME_LIMIT = 240     # seconds; one slow model call must not block the queue forever
+SCAN_PASSES = int(os.environ.get("VULNSCAN_PASSES", "1"))  # review each function this many times and combine (costs scale with it)
+SCAN_TIME_LIMIT = 300     # seconds; one slow model call must not block the queue forever
 MODEL = harness.DEFAULT_MODEL
 
 KIND_META = {  # label and CWE shown on the page
@@ -112,6 +114,12 @@ def _purge_old_jobs() -> None:
 def _enrich(report: dict, filename: str) -> dict:
     """Add display fields to the harness report and swap in the uploaded name."""
     report["file"] = filename
+    problems = " ".join(e["error"] for e in report["errors"])
+    if "[402]" in problems or "credits" in problems.lower():
+        report["hint"] = ("The model provider refused requests because the OpenRouter account is out of "
+                          "credits. Add credits and scan again.")
+    elif "[429]" in problems:
+        report["hint"] = "The model provider is rate limiting requests. Wait a minute and scan again."
     for f in report["findings"]:
         label, cwe = KIND_META[VulnKind(f["kind"])]
         f.update(label=label, cwe=cwe, description=KIND_DEFINITIONS[VulnKind(f["kind"])])
@@ -133,8 +141,8 @@ def _run_job(job: Job, source: str) -> None:
                 job.done = int(m.group(1))
 
         client = LLMClient(model=MODEL, timeout=60, max_retries=2, backoff_base=1.0)
-        report = harness.review_file(target, client, harness.READ_ONLY_TOOLS, workers=2,
-                                     progress=progress, time_limit=SCAN_TIME_LIMIT)
+        report = harness.review_file(target, client, harness.READ_ONLY_TOOLS, workers=4,
+                                     progress=progress, time_limit=SCAN_TIME_LIMIT, passes=SCAN_PASSES)
         job.result = _enrich(report.to_dict(), job.filename)
         job.done = job.total
         job.status = "done"

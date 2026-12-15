@@ -205,6 +205,7 @@ function renderResults(result) {
   if (result.errors.length) {
     const names = result.errors.map((e) => e.function).join(", ");
     ui.incomplete.textContent = `${plural(result.errors.length, "function", "functions")} could not be reviewed (${names}), so this list may be missing bugs.`;
+    if (result.hint) ui.incomplete.textContent += ` ${result.hint}`;
   }
 
   const counts = new Map();

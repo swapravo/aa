@@ -1,0 +1,112 @@
+{
+  "findings": [
+    {
+      "kind": "hardcoded_secret",
+      "line_numbers": [
+        14
+      ]
+    },
+    {
+      "kind": "sql_injection",
+      "line_numbers": [
+        24
+      ]
+    },
+    {
+      "kind": "missing_auth",
+      "line_numbers": [
+        38
+      ]
+    },
+    {
+      "kind": "missing_auth",
+      "line_numbers": [
+        34
+      ]
+    },
+    {
+      "kind": "other",
+      "line_numbers": [
+        47
+      ]
+    },
+    {
+      "kind": "other",
+      "line_numbers": [
+        56
+      ]
+    },
+    {
+      "kind": "weak_crypto",
+      "line_numbers": [
+        58
+      ]
+    },
+    {
+      "kind": "open_redirect",
+      "line_numbers": [
+        60
+      ]
+    },
+    {
+      "kind": "missing_auth",
+      "line_numbers": [
+        67
+      ]
+    },
+    {
+      "kind": "insecure_deserialization",
+      "line_numbers": [
+        74
+      ]
+    },
+    {
+      "kind": "xss",
+      "line_numbers": [
+        82
+      ]
+    },
+    {
+      "kind": "command_injection",
+      "line_numbers": [
+        96
+      ]
+    },
+    {
+      "kind": "path_traversal",
+      "line_numbers": [
+        103
+      ]
+    },
+    {
+      "kind": "ssrf",
+      "line_numbers": [
+        111
+      ]
+    },
+    {
+      "kind": "race_condition",
+      "line_numbers": [
+        116
+      ]
+    },
+    {
+      "kind": "race_condition",
+      "line_numbers": [
+        123
+      ]
+    },
+    {
+      "kind": "other",
+      "line_numbers": [
+        133
+      ]
+    },
+    {
+      "kind": "other",
+      "line_numbers": [
+        128
+      ]
+    }
+  ]
+}

@@ -38,7 +38,7 @@ from parsing import MalformedOutputError, call_llm
 from prompts import build_messages
 from schemas import CodeLine, DetectionResult, Finding, FunctionInput
 
-DEFAULT_MODEL = os.environ.get("HARNESS_MODEL", "nvidia/nemotron-3.5-lightning:free")
+DEFAULT_MODEL = os.environ.get("HARNESS_MODEL", "deepseek/deepseek-v4-pro")
 READ_ONLY_TOOLS = {"read_file", "search_text", "find_files"}
 
 
@@ -61,7 +61,7 @@ class UnitReport:
 def analyze_unit(client: LLMClient, inp: FunctionInput, allowed_tools: set[str],
                  max_tool_rounds: int = 6, max_rejections: int = 3,
                  max_tokens: int = 6000, use_skill: bool = True, deadline: float | None = None,
-                 log=lambda msg: None) -> UnitReport:
+                 temperature: float = 0.0, log=lambda msg: None) -> UnitReport:
     """Review one function. Never raises: failures come back in UnitReport.error."""
     t0 = time.monotonic()
     rep = UnitReport(inp.name or "?", inp.lines[0].line, inp.lines[-1].line)
@@ -83,7 +83,7 @@ def analyze_unit(client: LLMClient, inp: FunctionInput, allowed_tools: set[str],
         try:
             turn, resp = call_llm(client, messages, inp,
                                   allowed_tools=set() if out_of_rounds else allowed_tools,
-                                  max_tokens=max_tokens, temperature=0)
+                                  max_tokens=max_tokens, temperature=temperature)
         except MalformedOutputError as e:
             rep.rejected_replies += 1
             log(f"reply rejected ({rep.rejected_replies}/{max_rejections}): {e.problems[0][:100]}")
@@ -106,6 +106,37 @@ def analyze_unit(client: LLMClient, inp: FunctionInput, allowed_tools: set[str],
             rep.tool_calls += 1
             log(f"tool {call.name}({json.dumps(call.arguments)[:80]})")
             messages.append(registry.invoke_tool_call(call.raw))
+
+
+def merge_findings(passes: list[list[Finding]]) -> list[Finding]:
+    """Union of several reviews of the same function. Findings of the same kind
+    whose lines overlap are one bug seen twice, so they are merged into one."""
+    merged: list[Finding] = []
+    for f in (f for p in passes for f in p):
+        for i, m in enumerate(merged):
+            if m.kind == f.kind and set(m.line_numbers) & set(f.line_numbers):
+                merged[i] = Finding(m.kind, sorted(set(m.line_numbers) | set(f.line_numbers)))
+                break
+        else:
+            merged.append(Finding(f.kind, list(f.line_numbers)))
+    return merged
+
+
+def analyze_unit_passes(client: LLMClient, inp: FunctionInput, allowed_tools: set[str], passes: int = 1,
+                        **kw) -> UnitReport:
+    """Review a function `passes` times and combine. The first pass is deterministic
+    (temperature 0); later passes sample a little so they can notice different things.
+    A pass that fails is ignored as long as another succeeds."""
+    reps = [analyze_unit(client, inp, allowed_tools, temperature=0.0 if i == 0 else 0.5, **kw)
+            for i in range(max(1, passes))]
+    ok = [r for r in reps if not r.error]
+    out = reps[0]
+    out.findings = merge_findings([r.findings for r in ok])
+    out.error = None if ok else reps[0].error
+    out.tool_calls = sum(r.tool_calls for r in reps)
+    out.rejected_replies = sum(r.rejected_replies for r in reps)
+    out.seconds = sum(r.seconds for r in reps)
+    return out
 
 
 # --------------------------------------------------------------------------
@@ -155,7 +186,8 @@ class FileReport:
 def review_file(path: str | Path, client: LLMClient, allowed_tools: set[str] = READ_ONLY_TOOLS,
                 workers: int = 2, max_tool_rounds: int = 6, max_tokens: int = 6000,
                 progress=lambda msg: None, verbose: bool = False,
-                use_skill: bool = True, time_limit: float | None = None) -> FileReport:
+                use_skill: bool = True, time_limit: float | None = None,
+                passes: int = 1) -> FileReport:
     path = Path(path).resolve()
     if not path.is_file():
         raise FileNotFoundError(f"no such file: {path}")
@@ -168,8 +200,8 @@ def review_file(path: str | Path, client: LLMClient, allowed_tools: set[str] = R
 
     def work(inp: FunctionInput) -> UnitReport:
         log = (lambda m: progress(f"    {inp.name}: {m}")) if verbose else (lambda m: None)
-        rep = analyze_unit(client, inp, allowed_tools, max_tool_rounds, max_tokens=max_tokens,
-                           use_skill=use_skill, deadline=deadline, log=log)
+        rep = analyze_unit_passes(client, inp, allowed_tools, passes, max_tool_rounds=max_tool_rounds,
+                                  max_tokens=max_tokens, use_skill=use_skill, deadline=deadline, log=log)
         with lock:
             counter[0] += 1
             n = counter[0]
@@ -259,6 +291,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--max-tool-rounds", type=int, default=6, help="tool-use rounds per function")
     ap.add_argument("--timeout", type=float, default=120, help="seconds per model call attempt")
     ap.add_argument("--allow-run", action="store_true", help="also let the model call run_command")
+    ap.add_argument("--passes", type=int, default=1, help="review each function this many times and combine (default 1)")
     ap.add_argument("--time-limit", type=float, default=None, help="stop starting new work after this many seconds")
     ap.add_argument("--no-skill", action="store_true", help="leave the vulnerability-review skill out of the prompt")
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
@@ -276,7 +309,8 @@ def main(argv: list[str] | None = None) -> int:
 
     try:
         rep = review_file(args.file, client, allowed, args.workers, args.max_tool_rounds,
-                          progress=progress, verbose=args.verbose, use_skill=not args.no_skill, time_limit=args.time_limit)
+                          progress=progress, verbose=args.verbose, use_skill=not args.no_skill, time_limit=args.time_limit,
+                          passes=args.passes)
     except FileNotFoundError as e:
         sys.exit(str(e))
 
