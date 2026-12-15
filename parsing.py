@@ -62,7 +62,8 @@ class AgentTurn:
         return self.result is not None
 
 
-def _parse_tool_call(raw: Any, index: int) -> tuple[ToolCall | None, list[str]]:
+def _parse_tool_call(raw: Any, index: int,
+                     allowed: set[str] | None = None) -> tuple[ToolCall | None, list[str]]:
     where = f"tool_calls[{index}]"
     if not isinstance(raw, dict) or not isinstance(raw.get("function"), dict):
         return None, [f"{where}: not a function call object"]
@@ -72,6 +73,10 @@ def _parse_tool_call(raw: Any, index: int) -> tuple[ToolCall | None, list[str]]:
     if spec is None:
         return None, [f"{where}: unknown tool {name!r}; available tools: "
                       f"{', '.join(registry.REGISTRY)}"]
+
+    if allowed is not None and name not in allowed:
+        return None, [f"{where}: tool {name!r} is not available right now; "
+                      f"available tools: {', '.join(sorted(allowed)) or 'none (give your final answer)'}"]
 
     args = fn.get("arguments")
     if isinstance(args, str):
@@ -88,11 +93,13 @@ def _parse_tool_call(raw: Any, index: int) -> tuple[ToolCall | None, list[str]]:
     return ToolCall(str(raw.get("id", "")), name, args, raw), []
 
 
-def parse_agent_response(resp: LLMResponse, inp: FunctionInput | None = None) -> AgentTurn:
+def parse_agent_response(resp: LLMResponse, inp: FunctionInput | None = None,
+                         allowed_tools: set[str] | None = None) -> AgentTurn:
     """Turn an LLMResponse into an AgentTurn, or raise MalformedOutputError.
 
     Pass the FunctionInput that was reviewed so cited line numbers can be
-    checked against it.
+    checked against it. allowed_tools restricts which registered tools may be
+    called (None = all); a call to any other tool is rejected.
     """
     if resp.finish_reason == "length":
         raise MalformedOutputError(
@@ -102,7 +109,7 @@ def parse_agent_response(resp: LLMResponse, inp: FunctionInput | None = None) ->
     if resp.tool_calls:
         calls, problems = [], []
         for i, raw in enumerate(resp.tool_calls):
-            call, errs = _parse_tool_call(raw, i)
+            call, errs = _parse_tool_call(raw, i, allowed_tools)
             problems += errs
             if call:
                 calls.append(call)
@@ -128,16 +135,21 @@ def parse_agent_response(resp: LLMResponse, inp: FunctionInput | None = None) ->
 # --------------------------------------------------------------------------
 
 def call_llm(client: LLMClient, messages: list[dict], inp: FunctionInput | None = None,
+             allowed_tools: set[str] | None = None,
              **params: Any) -> tuple[AgentTurn, LLMResponse]:
     """Send messages to the model and parse the reply against the contracts.
 
     The system prompt is always the first message (added if missing) and the
-    tool list always comes from the registry, so no call can go out without
-    them. Raises MalformedOutputError for a reply that breaks the contract.
+    tool list always comes from the registry (limited to allowed_tools; an
+    empty set sends no tools at all), so no call can go out without them. Raises MalformedOutputError for a reply that breaks the contract.
     Returns (parsed turn, raw response); the raw response holds the assistant
     message to append to the history before sending tool results.
     """
     if not messages or messages[0].get("role") != "system":
         messages = [{"role": "system", "content": SYSTEM_PROMPT}, *messages]
-    resp = client.chat(messages, tools=registry.openai_tools(), **params)
-    return parse_agent_response(resp, inp), resp
+    offered = [t for t in registry.openai_tools()
+               if allowed_tools is None or t["function"]["name"] in allowed_tools]
+    if offered:
+        params["tools"] = offered
+    resp = client.chat(messages, **params)
+    return parse_agent_response(resp, inp, allowed_tools), resp

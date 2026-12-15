@@ -1,0 +1,58 @@
+{
+  "findings": [
+    {
+      "kind": "hardcoded_secret",
+      "line_numbers": [
+        10
+      ]
+    },
+    {
+      "kind": "sql_injection",
+      "line_numbers": [
+        15
+      ]
+    },
+    {
+      "kind": "command_injection",
+      "line_numbers": [
+        24
+      ]
+    },
+    {
+      "kind": "path_traversal",
+      "line_numbers": [
+        34
+      ]
+    },
+    {
+      "kind": "insecure_deserialization",
+      "line_numbers": [
+        47
+      ]
+    },
+    {
+      "kind": "weak_crypto",
+      "line_numbers": [
+        51
+      ]
+    },
+    {
+      "kind": "ssrf",
+      "line_numbers": [
+        55
+      ]
+    },
+    {
+      "kind": "xss",
+      "line_numbers": [
+        59
+      ]
+    },
+    {
+      "kind": "open_redirect",
+      "line_numbers": [
+        63
+      ]
+    }
+  ]
+}

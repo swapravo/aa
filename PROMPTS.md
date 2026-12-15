@@ -77,3 +77,9 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 ### 2026-12-15 12:08
 
 > commit and push automatically after every prompt
+
+### 2026-12-15 12:10
+
+> now that we have this ecosystem of tools, klets complete the harness that we have built so that we can give a small vulnerable file and it points out every bug in it
+> 
+> this way build a harness out  of it.
