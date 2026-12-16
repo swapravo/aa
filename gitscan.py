@@ -182,13 +182,14 @@ def _parse_hunks(patch: str, fc: FileChange) -> None:
 
 
 class Snapshot:
-    """Python sources of the project at one commit (blobs cached across commits)."""
+    """Python sources of the project at one commit. Pass the same `cache` dict for every
+    commit of one scan so unchanged files are read once; it is not kept between scans."""
 
-    _blob_cache: dict[str, str] = {}
     _lock = threading.Lock()
 
-    def __init__(self, repo: Path, sha: str):
+    def __init__(self, repo: Path, sha: str, cache: dict[str, str] | None = None):
         self.repo, self.sha = repo, sha
+        self._blob_cache = cache if cache is not None else {}
         listing = _git(repo, "ls-tree", "-r", "-l", "-z", sha).decode(errors="replace")
         entries = []
         for rec in listing.split("\0"):
@@ -262,14 +263,14 @@ def _trivial(lines: list[str]) -> bool:
     return all(not l.strip() or l.strip().startswith("#") for l in lines)
 
 
-def build_units(repo: Path, c: Commit, paths: list[str] | None = None
+def build_units(repo: Path, c: Commit, paths: list[str] | None = None, cache: dict[str, str] | None = None
                 ) -> tuple[list[ChangeUnit], list[str], dict[str, str]]:
     """Change units for one commit, notes about anything skipped, and the snapshot's sources."""
     notes: list[str] = []
     changes = changed_python_files(repo, c, paths)
     if not changes:
         return [], notes, {}
-    snap = Snapshot(repo, c.sha)
+    snap = Snapshot(repo, c.sha, cache)
     if snap.truncated:
         notes.append(f"{c.short}: only the first {MAX_FILES} Python files were used for the call graph")
     if snap.graph.skipped:
@@ -416,26 +417,45 @@ class GitScanReport:
         }
 
 
-def scan_repo(path: str | Path, client: LLMClient, max_commits: int = 10, rev_range: str | None = None,
-              workers: int = 2, max_tokens: int = 6000, use_skill: bool = True, passes: int = 1,
-              time_limit: float | None = None, progress=lambda m: None) -> GitScanReport:
-    """Review every commit in range. Raises GitError if path is not in a git repository."""
-    t0 = time.monotonic()
-    deadline = t0 + time_limit if time_limit else None
+@dataclass
+class Prepared:
+    repo: Path
+    commits: list[Commit]
+    units: list[ChangeUnit]
+    notes: list[str]
+    sources: dict[str, dict[str, str]]   # commit sha -> {path: text}
+
+    def message(self, u: ChangeUnit) -> str:
+        return build_change_message(u, self.sources.get(u.commit.sha))
+
+
+def prepare(path: str | Path, max_commits: int = 10, rev_range: str | None = None,
+            progress=lambda m: None, max_units: int | None = None,
+            subpath: str | None = None) -> Prepared:
+    """Find the commits and the changed functions to review (no model calls).
+    `subpath` (repo-relative) limits the review to a file or folder without it having to
+    exist on disk (e.g. a clone without a checkout). Raises GitError if path is not in a repo."""
     p = Path(path).resolve()
     repo = find_repo(p)
     if repo is None:
         raise GitError(f"{p} is not inside a git repository")
-    paths = None if p == repo else [str(p.relative_to(repo)) or "."]
+    if subpath:
+        paths = [subpath.strip("/")]
+    else:
+        paths = None if p == repo else [str(p.relative_to(repo)) or "."]
     commits = list_commits(repo, max_commits, rev_range, paths)
     progress(f"git: {repo} — reviewing {len(commits)} commit(s)" + (f" touching {paths[0]}" if paths else ""))
 
     units: list[ChangeUnit] = []
     notes: list[str] = []
     sources_by_commit: dict[str, dict[str, str]] = {}
+    cache: dict[str, str] = {}
     for c in commits:
+        if max_units is not None and len(units) >= max_units:
+            notes.append(f"stopped at {max_units} changed functions; later commits were not reviewed")
+            break
         try:
-            cu, n, sources = build_units(repo, c, paths)
+            cu, n, sources = build_units(repo, c, paths, cache)
         except GitError as e:
             notes.append(f"{c.short}: skipped ({e})")
             continue
@@ -444,13 +464,35 @@ def scan_repo(path: str | Path, client: LLMClient, max_commits: int = 10, rev_ra
             sources_by_commit[c.sha] = sources
         units += cu
         progress(f"  {c.short} {c.subject[:60]!r}: {len(cu)} changed function(s)")
+    if max_units is not None:
+        units = units[:max_units]
+    return Prepared(repo, commits, units, notes, sources_by_commit)
+
+
+def finding_from(u: ChangeUnit, f) -> "ChangeFinding":
+    text = {l.line: l.text for l in u.inp.lines}
+    rel = [{"function": name, "relation": u.related_names[name].relation,
+            "depth": u.related_names[name].depth} for name in f.related_functions]
+    return ChangeFinding(u.commit.sha, u.commit.subject, u.inp.file, u.inp.name, f.kind.value,
+                         f.line_numbers, [CodeLine(n, text.get(n, "")) for n in f.line_numbers], rel)
+
+
+def scan_repo(path: str | Path, client: LLMClient, max_commits: int = 10, rev_range: str | None = None,
+              workers: int = 2, max_tokens: int = 6000, use_skill: bool = True, passes: int = 1,
+              time_limit: float | None = None, progress=lambda m: None,
+              max_units: int | None = None, subpath: str | None = None) -> GitScanReport:
+    """Review every commit in range. Raises GitError if path is not in a git repository."""
+    t0 = time.monotonic()
+    deadline = t0 + time_limit if time_limit else None
+    prep = prepare(path, max_commits, rev_range, progress, max_units, subpath)
+    repo, commits, units, notes = prep.repo, prep.commits, prep.units, prep.notes
 
     system = build_change_system_prompt(use_skill)
     lock, counter = threading.Lock(), [0]
 
     def work(u: ChangeUnit) -> UnitReport:
         msgs = [{"role": "system", "content": system},
-                {"role": "user", "content": build_change_message(u, sources_by_commit.get(u.commit.sha))}]
+                {"role": "user", "content": prep.message(u)}]
         rep = analyze_unit_passes(client, u.inp, set(), passes, max_tokens=max_tokens, use_skill=use_skill,
                                   deadline=deadline, messages=msgs, related_allowed=set(u.related_names))
         with lock:
@@ -464,15 +506,7 @@ def scan_repo(path: str | Path, client: LLMClient, max_commits: int = 10, rev_ra
     with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
         reports = list(pool.map(work, units))
 
-    findings = []
-    for u, rep in zip(units, reports):
-        text = {l.line: l.text for l in u.inp.lines}
-        for f in rep.findings:
-            rel = [{"function": name, "relation": u.related_names[name].relation,
-                    "depth": u.related_names[name].depth} for name in f.related_functions]
-            findings.append(ChangeFinding(u.commit.sha, u.commit.subject, u.inp.file, u.inp.name,
-                                          f.kind.value, f.line_numbers,
-                                          [CodeLine(n, text.get(n, "")) for n in f.line_numbers], rel))
+    findings = [finding_from(u, f) for u, rep in zip(units, reports) for f in rep.findings]
     return GitScanReport(str(repo), client.model, commits, list(zip(units, reports)), findings, notes,
                          time.monotonic() - t0)
 

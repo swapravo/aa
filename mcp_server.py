@@ -41,16 +41,20 @@ import re
 import shutil
 import tempfile
 import threading
+import time
+import urllib.parse
+import uuid
 from pathlib import Path
 
 from mcp import types
 from mcp.server.fastmcp import Context, FastMCP
 from mcp.shared.exceptions import McpError
 
+import gitscan
 import harness
-from extract import extract_units
+from extract import extract_units_from_text
 from llm import LLMError, LLMResponse, LLMTimeoutError, Usage
-from prompts import KIND_DEFINITIONS, SYSTEM_PROMPT
+from prompts import KIND_DEFINITIONS, SYSTEM_PROMPT, build_change_system_prompt
 from schemas import ContractError, DetectionResult, VulnKind
 from webapp import KIND_META, MAX_BYTES, MAX_UNITS, SCAN_PASSES, _enrich
 
@@ -138,15 +142,13 @@ def _client_can_sample(ctx: Context) -> bool:
 # Shared helpers
 # --------------------------------------------------------------------------
 
-def _units(source: str):
+def _units(source: str, filename: str = "snippet.py"):
     if not source.strip() or "\x00" in source:
         raise ScanRefused("The source is empty or not text.")
     if len(source.encode("utf-8")) > MAX_BYTES:
         raise ScanRefused(f"Source is too large (limit {MAX_BYTES // 1000} KB).")
-    with tempfile.TemporaryDirectory(prefix="mcpunits-") as d:
-        probe = Path(d) / "upload.py"
-        probe.write_text(source, encoding="utf-8")
-        units = extract_units(probe, root=d)
+    name = Path(filename or "snippet.py").name[:120]
+    units = extract_units_from_text(source, name if name.endswith(".py") else name + ".py")
     if not units:
         raise ScanRefused("No code found in the source.")
     if len(units) > MAX_UNITS:
@@ -154,14 +156,27 @@ def _units(source: str):
     return units
 
 
+class _Slot:
+    """One running job at a time, at most MAX_WAITING queued; refuse beyond that."""
+
+    def __enter__(self):
+        global _waiting
+        with _waiting_lock:
+            if _waiting >= MAX_WAITING:
+                raise ScanRefused("The scanner is busy. Try again in a minute.")
+            _waiting += 1
+        SCAN_LOCK.acquire()
+        return self
+
+    def __exit__(self, *exc):
+        global _waiting
+        SCAN_LOCK.release()
+        with _waiting_lock:
+            _waiting -= 1
+
+
 def _scan_blocking(source: str, filename: str, client: SamplingClient, progress) -> dict:
-    global _waiting
-    with _waiting_lock:
-        if _waiting >= MAX_WAITING:
-            raise ScanRefused("The scanner is busy. Try again in a minute.")
-        _waiting += 1
-    try:
-        with SCAN_LOCK:
+    with _Slot():
             tmp = Path(tempfile.mkdtemp(prefix="mcpscan-"))
             try:
                 target = tmp / "upload.py"
@@ -175,9 +190,6 @@ def _scan_blocking(source: str, filename: str, client: SamplingClient, progress)
                 return out
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
-    finally:
-        with _waiting_lock:
-            _waiting -= 1
 
 
 # --------------------------------------------------------------------------
@@ -233,7 +245,7 @@ def get_review_plan(source: str, filename: str = "snippet.py") -> dict:
     Does not call any model.
     """
     try:
-        units = _units(source)
+        units = _units(source, filename)
     except ScanRefused as e:
         raise ValueError(str(e)) from None
     return {
@@ -273,6 +285,258 @@ def list_vulnerability_kinds() -> list[dict]:
     """
     return [{"kind": k.value, "label": KIND_META[k][0], "cwe": KIND_META[k][1],
              "definition": KIND_DEFINITIONS[k]} for k in VulnKind]
+
+
+
+# --------------------------------------------------------------------------
+# Commit-by-commit review of a public git repository
+# --------------------------------------------------------------------------
+
+GIT_HOSTS = {h.strip().lower() for h in
+             os.environ.get("MCP_GIT_HOSTS", "github.com,gitlab.com,bitbucket.org,codeberg.org").split(",")
+             if h.strip()}
+MAX_GIT_COMMITS = 20
+MAX_GIT_UNITS = 25           # changed functions reviewed per scan (each is one model request)
+MAX_PLAN_UNITS = 12          # per plan: the client reviews these in its own turn
+MAX_REPO_BYTES = int(os.environ.get("MCP_MAX_REPO_MB", "200")) * 1_000_000
+CLONE_TIMEOUT = 120
+PLAN_TTL = 3600
+MAX_PLANS = 50
+REPO_PATH_RX = re.compile(r"^(/[A-Za-z0-9._~-]+){2,5}/?$")
+REF_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/-]{0,199}$")
+SUBPATH_RX = re.compile(r"^[A-Za-z0-9._/ -]{1,300}$")
+COMMIT_PROGRESS_RX = re.compile(r"^\[(\d+)/(\d+)\]")
+PLANS: dict[str, dict] = {}
+_plans_lock = threading.Lock()
+
+
+def _check_repo_url(url: str) -> str:
+    u = urllib.parse.urlsplit((url or "").strip())
+    if u.scheme != "https" or u.username or u.password or u.port or u.query or u.fragment:
+        raise ScanRefused("Give a plain public https URL, e.g. https://github.com/owner/repo")
+    host = (u.hostname or "").lower()
+    if host not in GIT_HOSTS:
+        raise ScanRefused(f"Only public repositories on {', '.join(sorted(GIT_HOSTS))} can be scanned.")
+    if not REPO_PATH_RX.match(u.path) or "/.." in u.path or "/." in u.path.replace(".git", ""):
+        raise ScanRefused("That does not look like a repository URL (expected https://host/owner/repo).")
+    return f"https://{host}{u.path.rstrip('/')}"
+
+
+def _check_args(commits: int, ref: str | None, path: str | None) -> tuple[int, str | None, str | None]:
+    if not 1 <= int(commits) <= MAX_GIT_COMMITS:
+        raise ScanRefused(f"commits must be between 1 and {MAX_GIT_COMMITS}.")
+    if ref and not REF_RX.match(ref):
+        raise ScanRefused("ref must be a branch or tag name.")
+    if path:
+        path = path.strip().strip("/")
+        if not SUBPATH_RX.match(path) or ".." in path.split("/"):
+            raise ScanRefused("path must be a file or folder inside the repository, e.g. src/app.py")
+    return int(commits), ref or None, path or None
+
+
+def _dir_bytes(p: Path) -> int:
+    return sum(f.stat().st_size for f in p.rglob("*") if f.is_file() and not f.is_symlink())
+
+
+def _clone(url: str, ref: str | None, commits: int, dest: Path) -> None:
+    """Shallow clone without a checkout (only git objects are read). https only, no redirects,
+    no credentials, no user/system git config, size- and time-limited."""
+    env = {"PATH": os.environ.get("PATH", "/usr/local/bin:/usr/bin:/bin"), "HOME": str(dest.parent),
+           "GIT_TERMINAL_PROMPT": "0", "GIT_CONFIG_NOSYSTEM": "1", "GIT_CONFIG_GLOBAL": os.devnull,
+           "GIT_ALLOW_PROTOCOL": "https", "GIT_LFS_SKIP_SMUDGE": "1"}
+    cmd = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always",
+           "-c", "http.followRedirects=false", "-c", "credential.helper=",
+           "clone", "--quiet", "--no-checkout", "--no-tags", "--single-branch",
+           f"--depth={commits * 2 + 10}"]
+    if ref:
+        cmd += ["--branch", ref]
+    cmd += ["--", url, str(dest)]
+    import subprocess
+    try:
+        r = subprocess.run(cmd, env=env, capture_output=True, timeout=CLONE_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        raise ScanRefused("Cloning took too long; the repository may be too large.") from None
+    if r.returncode:
+        err = r.stderr.decode(errors="replace")
+        log.info("clone failed: %s", err[:500])
+        if "Remote branch" in err and "not found" in err:
+            raise ScanRefused(f"Branch or tag {ref!r} was not found.")
+        raise ScanRefused("Could not clone the repository. Is it public, and is the URL right?")
+    if _dir_bytes(dest) > MAX_REPO_BYTES:
+        raise ScanRefused(f"The repository is larger than {MAX_REPO_BYTES // 1_000_000} MB.")
+
+
+def _git_finding(f: dict) -> dict:
+    label, cwe = KIND_META[VulnKind(f["kind"])]
+    return {**f, "label": label, "cwe": cwe, "description": KIND_DEFINITIONS[VulnKind(f["kind"])]}
+
+
+def _git_report(d: dict, url: str, ref: str | None, path: str | None) -> dict:
+    d["repo"] = url
+    d.pop("model", None)
+    d["ref"], d["path"] = ref, path
+    d["findings"] = [_git_finding(f) for f in d["findings"]]
+    d["complete"] = not d["errors"]
+    return d
+
+
+def _scan_git_blocking(url, ref, path, commits, client, progress) -> dict:
+    with _Slot():
+        tmp = Path(tempfile.mkdtemp(prefix="mcpgit-"))
+        try:
+            _clone(url, ref, commits, tmp / "repo")
+            rep = gitscan.scan_repo(tmp / "repo", client, commits, None, workers=SAMPLE_WORKERS,
+                                    time_limit=SCAN_TIME_LIMIT, passes=SCAN_PASSES, progress=progress,
+                                    max_units=MAX_GIT_UNITS, subpath=path)
+            return _git_report(rep.to_dict(), url, ref, path)
+        except gitscan.GitError as e:
+            log.info("git error: %s", e)
+            raise ScanRefused("Could not read the repository history.") from None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@mcp.tool()
+async def scan_git_repo(repo_url: str, ctx: Context, commits: int = 5, ref: str | None = None,
+                        path: str | None = None) -> dict:
+    """Review a public git repository commit by commit for vulnerabilities each commit introduced.
+
+    Use when the user wants to know whether recent changes to a public repository (GitHub, GitLab,
+    Bitbucket, Codeberg) made it less secure, or which commit introduced a problem. For each changed
+    Python function the review also looks at the functions it is connected to (callers that feed it
+    input, callees it sends data to, found with an AST call graph), because a change can be harmless
+    on its own and dangerous in combination. Runs on your own model via MCP sampling; if your client
+    cannot do sampling, use get_commit_review_plan and submit_commit_findings instead.
+
+    Args: repo_url like https://github.com/owner/repo; commits = most recent N non-merge commits
+    (1-20); ref = branch or tag (default branch if omitted); path = limit to a file or folder.
+
+    Returns {repo, commits_reviewed, changes_reviewed, findings: [{commit, subject, file, function,
+    kind, label, cwe, line_numbers, code, related: [{function, relation, depth}]}], errors, notes,
+    complete}. Line numbers are in the file as of that commit.
+    """
+    try:
+        url = _check_repo_url(repo_url)
+        commits, ref, path = _check_args(commits, ref, path)
+    except ScanRefused as e:
+        raise ValueError(str(e)) from None
+    if not _client_can_sample(ctx):
+        raise ValueError("Your MCP client does not support sampling, so the server cannot borrow your model. "
+                         "Call get_commit_review_plan, review each change yourself, then call "
+                         "submit_commit_findings.")
+    loop = asyncio.get_running_loop()
+
+    def progress(msg: str) -> None:
+        m = COMMIT_PROGRESS_RX.match(msg)
+        if m:
+            done, total = int(m.group(1)), int(m.group(2))
+            asyncio.run_coroutine_threadsafe(
+                ctx.report_progress(done, total, f"reviewed {done}/{total} changed functions"), loop)
+
+    try:
+        return await asyncio.to_thread(_scan_git_blocking, url, ref, path, commits,
+                                       SamplingClient(ctx, loop), progress)
+    except ScanRefused as e:
+        raise ValueError(str(e)) from None
+    except Exception:
+        log.exception("git scan failed")
+        raise ValueError("The scan failed unexpectedly. Please try again.") from None
+
+
+def _plan_blocking(url, ref, path, commits) -> dict:
+    with _Slot():
+        tmp = Path(tempfile.mkdtemp(prefix="mcpgit-"))
+        try:
+            _clone(url, ref, commits, tmp / "repo")
+            prep = gitscan.prepare(tmp / "repo", commits, max_units=MAX_PLAN_UNITS, subpath=path)
+            units = {f"u{i + 1}": u for i, u in enumerate(prep.units)}
+            plan_id = uuid.uuid4().hex
+            now = time.time()
+            with _plans_lock:
+                for k in [k for k, v in PLANS.items() if v["expires"] < now]:
+                    del PLANS[k]
+                while len(PLANS) >= MAX_PLANS:
+                    del PLANS[min(PLANS, key=lambda k: PLANS[k]["expires"])]
+                PLANS[plan_id] = {"expires": now + PLAN_TTL, "units": units, "url": url, "ref": ref,
+                                  "path": path, "commits": [
+                                      {"commit": c.sha, "date": c.date, "author": c.author, "subject": c.subject}
+                                      for c in prep.commits], "notes": prep.notes}
+            return {
+                "plan_id": plan_id,
+                "repo": url,
+                "instructions": build_change_system_prompt(),
+                "commits": PLANS[plan_id]["commits"],
+                "units": [{"unit_id": uid, "commit": u.commit.short, "file": u.inp.file,
+                           "function": u.inp.name, "related_functions": list(u.related_names),
+                           "review_request": prep.message(u)} for uid, u in units.items()],
+                "notes": prep.notes,
+                "next_step": ("Follow `instructions` for every unit's `review_request`, then call "
+                              "submit_commit_findings once with plan_id and all findings, each "
+                              '{"unit_id", "kind", "line_numbers", "related_functions"}. '
+                              "Units with no introduced vulnerability need no entry."),
+            }
+        except gitscan.GitError as e:
+            log.info("git error: %s", e)
+            raise ScanRefused("Could not read the repository history.") from None
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+
+
+@mcp.tool()
+async def get_commit_review_plan(repo_url: str, commits: int = 5, ref: str | None = None,
+                                 path: str | None = None) -> dict:
+    """Prepare a commit-by-commit review of a public git repository for you to carry out yourself.
+
+    Use when scan_git_repo says sampling is unavailable, or when you prefer to review in your own
+    turn. Returns `instructions` (read once) and `units`: one per changed Python function, each with
+    a `review_request` holding the change, the old version, the diff and the related functions from
+    the call graph. Review every unit, then call submit_commit_findings with the plan_id.
+    Same arguments as scan_git_repo. At most 12 units per plan; narrow with path/commits if needed.
+    """
+    try:
+        url = _check_repo_url(repo_url)
+        commits, ref, path = _check_args(commits, ref, path)
+        return await asyncio.to_thread(_plan_blocking, url, ref, path, commits)
+    except ScanRefused as e:
+        raise ValueError(str(e)) from None
+    except Exception:
+        log.exception("plan failed")
+        raise ValueError("Preparing the review failed unexpectedly. Please try again.") from None
+
+
+@mcp.tool()
+def submit_commit_findings(plan_id: str, findings: list[dict]) -> dict:
+    """Check a commit review against the output contract and return the scanner's report.
+
+    Use after reviewing the units of get_commit_review_plan. `findings` is a list of
+    {"unit_id": "u1", "kind": <vulnerability kind>, "line_numbers": [lines of that unit's target
+    function], "related_functions": [names from that unit's related_functions, or []]}.
+    Only vulnerabilities the change introduces belong here. Malformed findings are rejected with
+    a message saying what to fix; resubmit after fixing. Plans expire after an hour.
+    """
+    with _plans_lock:
+        plan = PLANS.get(plan_id)
+    if not plan or plan["expires"] < time.time():
+        raise ValueError("Unknown or expired plan_id. Call get_commit_review_plan again.")
+    if not isinstance(findings, list):
+        raise ValueError("findings must be a list.")
+    by_unit: dict[str, list[dict]] = {}
+    for i, f in enumerate(findings):
+        if not isinstance(f, dict) or f.get("unit_id") not in plan["units"]:
+            raise ValueError(f"findings[{i}]: unit_id must be one of {', '.join(plan['units'])}.")
+        by_unit.setdefault(f["unit_id"], []).append({k: v for k, v in f.items() if k != "unit_id"})
+    out = []
+    for uid, fs in by_unit.items():
+        u = plan["units"][uid]
+        try:
+            result = DetectionResult.from_dict({"findings": fs}, related_allowed=set(u.related_names))
+            result.validate_against(u.inp)
+        except ContractError as e:
+            raise ValueError(f"Unit {uid} ({u.inp.file}:{u.inp.name}): {e}") from None
+        out += [gitscan.finding_from(u, f).to_dict() for f in result.findings]
+    d = {"commits_reviewed": plan["commits"], "changes_reviewed": len(plan["units"]), "findings": out,
+         "errors": [], "notes": plan["notes"]}
+    return _git_report(d, plan["url"], plan["ref"], plan["path"])
 
 
 # --------------------------------------------------------------------------

@@ -98,6 +98,7 @@ footer { padding: 26px 0 60px; color: var(--muted); font-size: 14px; border-top:
     <ul class="prompts">
       <li>Scan this file for security vulnerabilities with the vulnerability scanner.</li>
       <li>Use the vulnerability scanner on app.py and explain how to fix each finding.</li>
+      <li>Did any of the last 10 commits of https://github.com/owner/repo introduce a vulnerability?</li>
     </ul>
   </section>
 
@@ -107,9 +108,12 @@ footer { padding: 26px 0 60px; color: var(--muted); font-size: 14px; border-top:
       <tr><td><code>scan_python_source</code></td><td>Full review. Each function is sent back to your Claude for analysis (MCP sampling); you may be asked to approve these requests.</td></tr>
       <tr><td><code>get_review_plan</code></td><td>Splits the file into functions and returns the review checklist, for clients that cannot do sampling. Claude then reviews the code in its own turn.</td></tr>
       <tr><td><code>submit_findings</code></td><td>Checks Claude's findings against a strict format (known kinds, real line numbers) and adds CWE labels.</td></tr>
+      <tr><td><code>scan_git_repo</code></td><td>Reviews a public GitHub, GitLab, Bitbucket or Codeberg repository commit by commit and reports which commit introduced each vulnerability. Every changed function is checked together with the functions that feed it input and receive its output, found with a call graph.</td></tr>
+      <tr><td><code>get_commit_review_plan</code></td><td>The same commit review prepared for Claude to carry out in its own turn, for clients that cannot do sampling.</td></tr>
+      <tr><td><code>submit_commit_findings</code></td><td>Checks a commit review against the strict format and returns the report.</td></tr>
       <tr><td><code>list_vulnerability_kinds</code></td><td>The 15 kinds it reports, from SQL injection to race conditions, with CWE ids.</td></tr>
     </table>
-    <p class="note">Python only. Up to 200 KB and 80 functions per file. Findings are leads to verify, not proof.</p>
+    <p class="note">Python only. Up to 200 KB and 80 functions per file; up to 20 commits and 25 changed functions per repository scan, public repositories only. Findings are leads to verify, not proof.</p>
   </section>
 
   <section>

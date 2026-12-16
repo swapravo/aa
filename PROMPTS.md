@@ -224,3 +224,11 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 > Let's improve the functionality of this security vulnerability scanner. Every time we operate on a project, assume that it might be a Git repo as well, and check for the presence of it. And if there is a Git repo, in that case, also check things commit by commit. 
 > 
 > Some changes in conjunction with the functions where it fetches its inputs from, or the functions it gives its outputs to, might create a vulnerability. As a result, create an AST to find the correlation between, or the way two functions are related, and find whether this particular change in Git commit creates a vulnerability or not.
+
+### 2026-12-16 12:10
+
+> yes lets test it
+
+### 2026-12-16 12:12
+
+> give me a prompt so that i can visualise the way callgraph and gitscan work to find bugs introduced in between commits along with examples.

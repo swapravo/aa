@@ -5,6 +5,6 @@ services:
     env_file: mcp.env                   # deploy/mcp.env: MCP_AUTH_TOKEN=... (chmod 600, never committed)
     ports: ["127.0.0.1:8765:8765"]       # bind to loopback; expose via the TLS proxy below
     read_only: true
-    tmpfs: [/tmp]
+    tmpfs: ["/tmp:size=600m"]           # clones for commit review land here; caps their size
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
