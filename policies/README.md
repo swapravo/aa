@@ -1,6 +1,6 @@
 # Organizational security policies
 
-Every commit and every scanner run is checked against these policies. The policy documents are also stored in a Gemini File Search store, which the compliance checker queries for the policies relevant to each change.
+Every commit and every scanner run is checked against these policies. The compliance checker (`compliance.py`) sends the full text of every policy here, together with the code, to the model over OpenRouter, so editing a file in this folder changes what is enforced on the next run.
 
 | ID | Policy | Severity |
 |---|---|---|

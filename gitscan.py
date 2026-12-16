@@ -565,14 +565,14 @@ def format_git_report(rep: GitScanReport) -> str:
 
 
 def compliance_checker(disabled: bool = False, required: bool = False, log=lambda m: print(m, file=sys.stderr)):
-    """The policy checker when it is set up (store synced, Gemini key present), else None."""
+    """The policy checker when there are policies and an OpenRouter key, else None."""
     if disabled:
         return None
     import compliance
     if not compliance.is_configured():
         if required:
-            sys.exit("Policy compliance is not set up: add GEMINI_API_KEY to .env and run `python compliance.py sync`.")
-        log("policy compliance: not set up (no Gemini store/key), skipped")
+            sys.exit("Policy compliance is not set up: add OPENROUTER_API_KEY to .env and policies to policies/.")
+        log("policy compliance: not set up (no OpenRouter key or no policies), skipped")
         return None
     try:
         return compliance.ComplianceChecker()
