@@ -1,0 +1,67 @@
+{
+  "store": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4",
+  "policies": {
+    "POL-01": {
+      "title": "Encryption of data at rest",
+      "severity": "critical",
+      "sha256": "14dfe461e51748c55a2633b8c430ab5676f4d047c8522fefddd8d64caa917737",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol01-encryption-of-data-at-zb53bkxlpn1q"
+    },
+    "POL-02": {
+      "title": "Encryption in transit",
+      "severity": "critical",
+      "sha256": "116a5fc280d76e9e38fc0416cb3cd2e2408ad02a7d04f46e0377ab87b552a98e",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol02-encryption-in-transit-f0jmjnxezn2n"
+    },
+    "POL-03": {
+      "title": "Secrets management",
+      "severity": "critical",
+      "sha256": "5ec4cee79fb5e0959057f9e516341534eb695ecb49226366e9a4e267af14d5b6",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol03-secrets-management-389fcwqmz5v2"
+    },
+    "POL-04": {
+      "title": "Authentication and authorization on every endpoint",
+      "severity": "critical",
+      "sha256": "4afe80bd25ca6b3a87ffc6191e490394295521a7dd5382718bfd0e7e01ae35c1",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol04-authentication-and-au-xtqyqh2b5u6v"
+    },
+    "POL-05": {
+      "title": "Input validation and safe interpreters",
+      "severity": "high",
+      "sha256": "6868c7fa2f09c8ae23c2df18627aa41a2071b133ca3c9f1befd7940182711e34",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol05-input-validation-and--77ymu2iob0v9"
+    },
+    "POL-06": {
+      "title": "Logging hygiene and audit trail",
+      "severity": "high",
+      "sha256": "83a221d66ae18bc0bfac1a5bd28bf51be51eb9318b4a9d524476f187e85b5205",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol06-logging-hygiene-and-a-hfxpk95y0mb5"
+    },
+    "POL-07": {
+      "title": "Approved cryptography and password storage",
+      "severity": "high",
+      "sha256": "c437fefa4f4345fadcb5600135d78cc771763aac1857dd0b70fa1443244c4280",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol07-approved-cryptography-cq72hab15d3u"
+    },
+    "POL-08": {
+      "title": "Data retention and deletion",
+      "severity": "medium",
+      "sha256": "f71078cf68075612c5d4c0a33644f5c41fb64709b5dd6e13c77e1d9ea124e363",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol08-data-retention-and-de-jkq5ncnbubbs"
+    },
+    "POL-09": {
+      "title": "Dependencies and supply chain",
+      "severity": "medium",
+      "sha256": "af326259fa638abb47664dc6bd8acb680f35e78ad04f89c1c4a012cd80ec82cd",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol09-dependencies-and-supp-hzpykxtwvxln"
+    },
+    "POL-10": {
+      "title": "Secure configuration and deployment",
+      "severity": "high",
+      "sha256": "8e67f2fbdd0a243f1d81e84e9f51be94572a494992e57265065708d111e1f5dd",
+      "document": "fileSearchStores/orgsecuritypolicies-p813fm7ijhf4/documents/pol10-secure-configuration--ltv5i89pecw3"
+    }
+  },
+  "synced_at": "2026-12-16T09:39:18Z",
+  "model": "gemini-3.8-flash"
+}

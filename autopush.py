@@ -26,7 +26,7 @@ ATTRIBUTION = "Co-Authored-By: Claude Sonnet 5.5 <noreply@anthropic.com>"
 SECRET_PATTERNS = [
     r"sk-or-v1-[A-Za-z0-9]{16,}", r"sk-ant-[A-Za-z0-9_\-]{16,}", r"\bsk-[A-Za-z0-9]{32,}",
     r"gh[pousr]_[A-Za-z0-9]{30,}", r"github_pat_[A-Za-z0-9_]{30,}", r"\bAKIA[0-9A-Z]{16}\b",
-    r"-----BEGIN [A-Z ]*PRIVATE KEY-----", r"xox[baprs]-[A-Za-z0-9-]{10,}",
+    r"-----BEGIN [A-Z ]*PRIVATE KEY-----", r"\bAIza[0-9A-Za-z_\-]{30,}", r"\bAQ\.Ab[0-9A-Za-z_\-]{20,}", r"xox[baprs]-[A-Za-z0-9-]{10,}",
 ]
 SECRET_RX = re.compile("|".join(SECRET_PATTERNS))
 FORBIDDEN_FILES = re.compile(r"(^|/)(\.env(\..*)?|id_rsa|id_ed25519|.*\.pem|.*\.p12|credentials\.json)$")

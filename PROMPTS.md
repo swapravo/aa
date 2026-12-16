@@ -321,3 +321,26 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 > </artifact-view-context>
 > 
 > unod this, go back i will give you a gemini key
+
+### 2026-12-16 15:00
+
+> <pasted_content id="d190">
+> curl "https://generativelanguage.googleapis.com/v1beta/interactions" \
+>   -H 'Content-Type: application/json' \
+>   -H 'x-goog-api-key=[REDACTED] \
+>   -X POST \
+>   -d '{
+>     "model": "gemini-4-hydrogen",
+>     "input": "Explain how AI works in a few words"
+>   }'
+> </pasted_content id="d190">
+
+### 2026-12-16 15:15
+
+> <task-notification>
+> <task-id>bhwvs1a2c</task-id>
+> <tool-use-id>toolu_01M4wRek9b6NGqVCmUBUdQ6p</tool-use-id>
+> <output-file>/private/tmp/claude-501/-Users-swapravo-Documents-projects-agentic-ai/a83d91ea-b311-436e-836e-599cb1fbb20b/tasks/bhwvs1a2c.output</output-file>
+> <status>completed</status>
+> <summary>Background command "Check store status, re-sync, and probe both models with File Search" completed (exit code 0)</summary>
+> </task-notification>

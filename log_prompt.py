@@ -16,7 +16,7 @@ LOG = Path(__file__).resolve().parent / "PROMPTS.md"
 
 SECRET = re.compile(
     r"sk-or-v1-[A-Za-z0-9]+|sk-ant-[A-Za-z0-9_\-]+|sk-[A-Za-z0-9]{20,}|"
-    r"gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|"
+    r"gh[pousr]_[A-Za-z0-9]{20,}|AKIA[0-9A-Z]{16}|AIza[0-9A-Za-z_\-]{30,}|AQ\.Ab[0-9A-Za-z_\-]{20,}|"
     r"(?i:(?:api[_-]?key|token|secret|password)\s*[=:]\s*)\S+"
 )
 
