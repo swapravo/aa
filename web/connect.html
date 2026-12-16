@@ -73,6 +73,26 @@ footer { padding: 26px 0 60px; color: var(--muted); font-size: 14px; border-top:
   </section>
 
   <section>
+    <h2>Cursor</h2>
+    <p class="sub">Works in Cursor's Agent chat.</p>
+    <ol class="steps">
+      <li>Open <b>Cursor Settings → MCP</b> (called <b>Tools &amp; Integrations</b> in newer versions) and choose <b>New MCP Server</b>. This opens <code>~/.cursor/mcp.json</code>.</li>
+      <li>Add the server to <code>mcpServers</code> and save:
+        <pre><code>{
+  "mcpServers": {
+    "vulnscan": {
+      "url": "{{MCP_URL}}"
+    }
+  }
+}</code></pre>
+      </li>
+      <li>Back in settings, check that <code>vulnscan</code> shows a green dot and its 4 tools.</li>
+      <li>In Agent chat, open the Python file and ask for a security scan.</li>
+    </ol>
+    <p class="note">To share it with a team, put the same JSON in <code>.cursor/mcp.json</code> at the root of the repository instead. If Cursor can't lend its model to the server, the agent reviews the code itself with <code>get_review_plan</code> and <code>submit_findings</code>; the results look the same.</p>
+  </section>
+
+  <section>
     <h2>Try it</h2>
     <p class="sub">Paste or attach a Python file, then ask:</p>
     <ul class="prompts">
