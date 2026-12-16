@@ -1,20 +1,20 @@
-"""Organizational policy compliance, checked by a model over OpenRouter.
+"""Organizational policy compliance, checked against a Gemini File Search store.
 
-The policies live in policies/POL-*.md (one file per policy, with its ID and severity).
-Every check sends a piece of code to the model together with the full text of every
-policy, and the model judges the code against that text only. The policy set is small
-(about 13 KB for ten policies), so no retrieval step is needed: the model sees all of it.
+The policies live in policies/POL-*.md. `sync` uploads them to a Gemini File Search
+store (one document per policy, tagged with its ID and severity). Every check sends a
+piece of code to Gemini with the File Search tool, so the model retrieves the policies
+that apply to what the code does and judges the code against that text only.
 
-    python compliance.py status                the policies that will be enforced, and the model
+    python compliance.py sync                  create the store if needed, upload new/changed policies
+    python compliance.py status                store, documents, and whether they match policies/
     python compliance.py check FILE            check one file
     python compliance.py install-hook REPO     run the commit scan + compliance check on `git push`
 
-The scanner runs these checks automatically: harness.py (each function of a file) and
-gitscan.py (each changed function, per commit).
+The scanner runs these checks automatically when the store is configured:
+harness.py (each function of a file) and gitscan.py (each changed function, per commit).
 
-Configuration: OPENROUTER_API_KEY in .env (the same key the scanner uses).
-COMPLIANCE_MODEL picks the model (default: the scanner's model); COMPLIANCE_POLICY_DIR
-points at another policy folder, for example a checkout of a shared policy repository.
+Configuration: GEMINI_API_KEY in .env; the store name, model and the policy registry
+are kept in .compliance.json (no secrets in it).
 """
 
 from __future__ import annotations
@@ -32,20 +32,22 @@ from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from pathlib import Path
 
-from llm import LLMClient, LLMError
+from gemini import GeminiClient, GeminiError
 from schemas import ContractError, FunctionInput, _strip_fences
 
 BASE = Path(__file__).resolve().parent
-POLICY_DIR = Path(os.environ.get("COMPLIANCE_POLICY_DIR") or BASE / "policies")
-DEFAULT_MODEL = os.environ.get("COMPLIANCE_MODEL") or os.environ.get("HARNESS_MODEL") or "deepseek/deepseek-v4-pro"
+POLICY_DIR = BASE / "policies"
+CONFIG = Path(os.environ.get("COMPLIANCE_CONFIG", BASE / ".compliance.json"))
+STORE_DISPLAY_NAME = "org-security-policies"
 BLOCKING = {"critical", "high"}
+POLICY_ID_RX = re.compile(r"^POL-\d{2}$")
 MAX_REJECTIONS = 2
-MAX_TOKENS = 6000          # room for reasoning models to think before the JSON answer
+MODEL_PREFERENCE = ("flash", "pro")      # tried in this order when picking a model at sync time
 
 SYSTEM_PROMPT = """You are an organizational compliance reviewer for source code. You decide whether the code you are given follows the organization's security policies, and report each violation with the policy it breaks and the exact lines.
 
 # The policies
-The organization's policies are below, between <policies> and </policies>. Each starts with "# POL-xx: <title>" and a line "Policy ID: POL-xx". Work out which policies apply to what this code does (for example: storing or caching data, personal or health data, encryption, network calls and TLS, secrets and credentials, authentication and authorization, input handling, logging and audit, hashing and randomness, retention and deletion, dependencies and installing or running downloaded code, configuration such as debug, CORS, cookies and headers) and judge the code only against that policy text. Never invent a policy or a policy ID.
+The organization's policies are in the file search store available to you. Each policy document starts with "# POL-xx: <title>" and a line "Policy ID: POL-xx". Before judging, search the store for the policies that apply to what this code does, for example: storing or caching data, personal or health data, encryption, network calls and TLS, secrets and credentials, authentication and authorization, input handling, logging and audit, hashing and randomness, retention and deletion, dependencies and installing or running downloaded code, configuration (debug, CORS, cookies, headers). Judge the code only against policy text you retrieved. Never invent a policy or a policy ID.
 
 # Rules
 1. Report a violation only when the lines shown clearly do something a policy forbids, or clearly omit something a policy requires for the data or operation those lines handle. Do not speculate about code you cannot see. Precision matters more than recall: reporting nothing is a correct and common answer.
@@ -62,7 +64,7 @@ Exactly these keys. If the code complies with every policy that applies: {"viola
 
 
 # --------------------------------------------------------------------------
-# Policies
+# Policies and configuration
 # --------------------------------------------------------------------------
 
 @dataclass
@@ -71,43 +73,128 @@ class Policy:
     title: str
     severity: str
     path: Path
-    text: str
+
+    @property
+    def sha256(self) -> str:
+        return hashlib.sha256(self.path.read_bytes()).hexdigest()
 
 
 def load_policies(directory: Path = POLICY_DIR) -> dict[str, Policy]:
     out = {}
-    for p in sorted(Path(directory).glob("POL-*.md")):
+    for p in sorted(directory.glob("POL-*.md")):
         text = p.read_text(encoding="utf-8")
         pid = re.search(r"^Policy ID:\s*(POL-\d{2})\s*$", text, re.M)
         sev = re.search(r"^Severity:\s*(\w+)\s*$", text, re.M)
         title = re.search(r"^#\s*POL-\d{2}:\s*(.+)$", text, re.M)
         if not (pid and sev and title):
             raise ValueError(f"{p.name}: needs a '# POL-xx: title' heading, 'Policy ID:' and 'Severity:' lines")
-        if pid.group(1) in out:
-            raise ValueError(f"{p.name}: duplicate policy ID {pid.group(1)}")
-        out[pid.group(1)] = Policy(pid.group(1), title.group(1).strip(), sev.group(1).lower(), p, text.strip())
+        out[pid.group(1)] = Policy(pid.group(1), title.group(1).strip(), sev.group(1).lower(), p)
     return out
 
 
-def policy_fingerprint(policies: dict[str, Policy]) -> str:
-    """Short hash of the exact policy text enforced, so a report says which version it used."""
-    h = hashlib.sha256()
-    for pid in sorted(policies):
-        h.update(pid.encode() + b"\0" + policies[pid].text.encode() + b"\0")
-    return h.hexdigest()[:12]
+def load_config() -> dict:
+    return json.loads(CONFIG.read_text()) if CONFIG.exists() else {}
 
 
-def build_system_prompt(policies: dict[str, Policy]) -> str:
-    body = "\n\n---\n\n".join(policies[pid].text for pid in sorted(policies))
-    return f"{SYSTEM_PROMPT}\n<policies>\n{body}\n</policies>\n"
+def save_config(cfg: dict) -> None:
+    CONFIG.write_text(json.dumps(cfg, indent=2) + "\n")
 
 
 def is_configured() -> bool:
-    """True when there are policies to enforce and an OpenRouter key to check them with."""
-    try:
-        return bool(os.environ.get("OPENROUTER_API_KEY") and load_policies())
-    except (OSError, ValueError):
-        return False
+    """True when a store has been synced and a Gemini key is available."""
+    cfg = load_config()
+    return bool(cfg.get("store") and cfg.get("policies")
+                and (os.environ.get("GEMINI_API_KEY") or os.environ.get("GOOGLE_API_KEY")))
+
+
+# --------------------------------------------------------------------------
+# Store sync
+# --------------------------------------------------------------------------
+
+def _doc_policy_id(doc: dict) -> str | None:
+    for m in doc.get("customMetadata", []) or []:
+        if m.get("key") == "policy_id":
+            return m.get("stringValue")
+    return None
+
+
+def pick_model(client: GeminiClient, store: str, log=print) -> str:
+    """Choose a model that accepts the File Search tool, by probing candidates."""
+    if os.environ.get("COMPLIANCE_MODEL"):
+        return os.environ["COMPLIANCE_MODEL"]
+    models = [m for m in client.list_models()
+              if "generateContent" in m.get("supportedGenerationMethods", [])
+              and m["name"].startswith("models/gemini") and not any(
+                  x in m["name"] for x in ("image", "tts", "audio", "embedding", "live", "robotics", "computer"))]
+
+    def rank(m):
+        name = m["name"]
+        version = [float(x) for x in re.findall(r"gemini-(\d+(?:\.\d+)?)", name)[:1]] or [0.0]
+        kind = next((i for i, k in enumerate(MODEL_PREFERENCE) if k in name), len(MODEL_PREFERENCE))
+        return (kind, "lite" in name, "preview" in name or "exp" in name, -version[0])
+
+    for m in sorted(models, key=rank)[:8]:
+        name = m["name"].removeprefix("models/")
+        try:
+            client.generate(name, "Reply with the word ok.", "ok?", stores=[store], max_output_tokens=50)
+            log(f"model: {name}")
+            return name
+        except GeminiError as e:
+            log(f"  {name} cannot use File Search here: {str(e)[:120]}")
+    raise GeminiError("no available Gemini model accepted the File Search tool; set COMPLIANCE_MODEL")
+
+
+def sync(client: GeminiClient | None = None, log=print) -> dict:
+    """Make the store hold exactly the policies in policies/, uploading only what changed."""
+    client = client or GeminiClient()
+    policies = load_policies()
+    cfg = load_config()
+    store = cfg.get("store")
+    if store:
+        try:
+            client.get_store(store)
+        except GeminiError as e:
+            if e.status != 404:
+                raise
+            log(f"store {store} no longer exists; creating a new one")
+            store = None
+    if not store:
+        store = client.create_store(STORE_DISPLAY_NAME)["name"]
+        log(f"created store {store}")
+        cfg = {"store": store}
+
+    docs = client.list_documents(store)
+    by_id = {}
+    for d in docs:
+        pid = _doc_policy_id(d)
+        if pid in by_id or pid not in policies:   # duplicate or retired policy
+            client.delete_document(d["name"])
+            log(f"removed {d.get('displayName', d['name'])}")
+        else:
+            by_id[pid] = d
+    registry = {}
+    for pid, p in policies.items():
+        doc = by_id.get(pid)
+        known = (cfg.get("policies") or {}).get(pid, {})
+        if doc and known.get("sha256") == p.sha256 and known.get("document") == doc["name"] \
+                and doc.get("state", "STATE_ACTIVE") == "STATE_ACTIVE":
+            registry[pid] = known
+            continue
+        if doc:
+            client.delete_document(doc["name"])
+        op = client.upload_to_store(store, p.path, f"{pid} {p.title}",
+                                    {"policy_id": pid, "severity": p.severity, "title": p.title})
+        done = client.wait(op)
+        name = (done.get("response") or {}).get("documentName") or ""
+        if not name:   # find it by metadata if the operation did not say
+            name = next((d["name"] for d in client.list_documents(store) if _doc_policy_id(d) == pid), "")
+        registry[pid] = {"title": p.title, "severity": p.severity, "sha256": p.sha256, "document": name}
+        log(f"uploaded {pid} {p.title}")
+    cfg.update(store=store, policies=registry, synced_at=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()))
+    if not cfg.get("model"):
+        cfg["model"] = pick_model(client, store, log)
+    save_config(cfg)
+    return cfg
 
 
 # --------------------------------------------------------------------------
@@ -157,6 +244,7 @@ class UnitCompliance:
     first_line: int
     last_line: int
     violations: list[Violation] = field(default_factory=list)
+    consulted: list[str] = field(default_factory=list)   # policy IDs the store returned for this unit
     error: str | None = None
     rejected_replies: int = 0
     seconds: float = 0.0
@@ -172,47 +260,46 @@ def build_message(inp: FunctionInput, change_context: str | None = None) -> str:
 
 
 class ComplianceChecker:
-    def __init__(self, client: LLMClient | None = None, model: str | None = None,
-                 policy_dir: Path | None = None):
-        self.policy_set = load_policies(policy_dir or POLICY_DIR)
-        if not self.policy_set:
-            raise ValueError(f"no policies found in {policy_dir or POLICY_DIR}")
-        self.client = client or LLMClient(timeout=180, max_retries=4, backoff_base=1.0)
-        self.model = model or DEFAULT_MODEL
-        self.policies = {pid: {"title": p.title, "severity": p.severity} for pid, p in self.policy_set.items()}
+    def __init__(self, client: GeminiClient | None = None, cfg: dict | None = None):
+        self.cfg = cfg or load_config()
+        if not self.cfg.get("store") or not self.cfg.get("policies"):
+            raise GeminiError("compliance is not set up: run `python compliance.py sync` first")
+        self.client = client or GeminiClient()
+        self.store = self.cfg["store"]
+        self.model = os.environ.get("COMPLIANCE_MODEL") or self.cfg["model"]
+        self.policies = self.cfg["policies"]
         self.allowed = set(self.policies)
-        self.fingerprint = policy_fingerprint(self.policy_set)
-        self.system = build_system_prompt(self.policy_set)
 
     def check_unit(self, inp: FunctionInput, change_context: str | None = None,
                    deadline: float | None = None) -> UnitCompliance:
         t0 = time.monotonic()
         rep = UnitCompliance(inp.name or "?", inp.file or "?", inp.lines[0].line, inp.lines[-1].line)
-        messages = [{"role": "user", "content": build_message(inp, change_context)}]
+        messages = [{"role": "user", "text": build_message(inp, change_context)}]
         valid = set(inp.line_numbers)
         while True:
             if deadline and time.monotonic() > deadline:
                 rep.error = "the time limit was reached before this code was checked"
                 break
             try:
-                reply = self.client.chat(messages, model=self.model, system=self.system,
-                                         temperature=0, max_tokens=MAX_TOKENS)
-            except LLMError as e:
-                rep.error = f"model call failed: {e}"
+                reply = self.client.generate(self.model, SYSTEM_PROMPT, messages, stores=[self.store])
+            except GeminiError as e:
+                rep.error = f"Gemini call failed: {e}"
                 break
+            rep.consulted = sorted({c.metadata.get("policy_id") or _id_from_title(c.title) for c in reply.citations}
+                                   - {None, ""} | set(rep.consulted))
             try:
-                if reply.finish_reason == "length":
+                if reply.finish_reason == "MAX_TOKENS":
                     raise ContractError("the reply was cut off; keep it shorter")
-                rep.violations = parse_violations(reply.content or "", self.allowed, valid)
+                rep.violations = parse_violations(reply.text, self.allowed, valid)
                 break
             except ContractError as e:
                 rep.rejected_replies += 1
                 if rep.rejected_replies > MAX_REJECTIONS:
                     rep.error = f"the model kept breaking the output contract: {e}"
                     break
-                messages += [{"role": "assistant", "content": reply.content or "(empty)"},
-                             {"role": "user", "content": f"Your reply was rejected: {e}. Reply again with only "
-                                                         'the JSON object {"violations": [...]}.'}]
+                messages += [{"role": "model", "text": reply.text or "(empty)"},
+                             {"role": "user", "text": f"Your reply was rejected: {e}. Reply again with only "
+                                                      'the JSON object {"violations": [...]}.'}]
         rep.seconds = time.monotonic() - t0
         return rep
 
@@ -235,7 +322,7 @@ class ComplianceChecker:
 
         with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
             units = list(pool.map(work, items))
-        return ComplianceReport(self.fingerprint, self.model, self.policies, units, time.monotonic() - t0)
+        return ComplianceReport(self.store, self.model, self.policies, units, time.monotonic() - t0)
 
     def check_file(self, path: str | Path, **kw) -> "ComplianceReport":
         from extract import extract_units_from_text
@@ -244,9 +331,14 @@ class ComplianceChecker:
         return self.check_units([(u, None) for u in units], **kw)
 
 
+def _id_from_title(title: str) -> str | None:
+    m = re.match(r"\s*(POL-\d{2})\b", title or "")
+    return m.group(1) if m else None
+
+
 @dataclass
 class ComplianceReport:
-    policy_set: str          # fingerprint of the policy text that was enforced
+    store: str
     model: str
     policies: dict
     units: list[UnitCompliance]
@@ -277,9 +369,9 @@ class ComplianceReport:
                 p = self.policies[v.policy_id]
                 out.append({"policy_id": v.policy_id, "policy": p["title"], "severity": p["severity"],
                             "file": u.file, "function": u.name, "line_numbers": v.line_numbers,
-                            "reason": v.reason,
+                            "reason": v.reason, "policy_retrieved": v.policy_id in u.consulted,
                             **self.labels.get(i, {})})
-        return {"policy_set": self.policy_set, "model": self.model, "units_checked": len(self.units),
+        return {"store": self.store, "model": self.model, "units_checked": len(self.units),
                 "violations": out, "blocking": len(self.blocking),
                 "errors": [{"file": u.file, "function": u.name, "error": u.error} for u in self.errors],
                 "seconds": round(self.seconds, 1)}
@@ -288,13 +380,15 @@ class ComplianceReport:
 def format_compliance(rep: ComplianceReport, title: str = "Policy compliance") -> str:
     d = rep.to_dict()
     out = [f"\n{title}: {d['units_checked']} unit(s) checked against {len(rep.policies)} policies "
-           f"({rep.model}, policy set {rep.policy_set}): {len(d['violations'])} violation(s), "
+           f"({rep.model}, store {rep.store.split('/')[-1]}): {len(d['violations'])} violation(s), "
            f"{d['blocking']} blocking\n"]
     for i, v in enumerate(d["violations"], 1):
         where = f"  in commit {v['commit'][:10]} {v['subject'][:50]!r}" if v.get("commit") else ""
         out.append(f"[{i}] {v['policy_id']} {v['policy']} ({v['severity']}){where}")
         out.append(f"    {v['file']}:{v['function']}  line(s) {', '.join(map(str, v['line_numbers']))}")
         out.append(f"    {v['reason']}")
+        if not v["policy_retrieved"]:
+            out.append("    (note: this policy was not among the documents the store returned for this code)")
         out.append("")
     for e in d["errors"]:
         out.append(f"!! could not check {e['file']}:{e['function']}: {e['error']}")
@@ -370,10 +464,10 @@ def install_hook(repo: str | Path) -> Path:
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     sub = ap.add_subparsers(dest="cmd", required=True)
-    sub.add_parser("status", help="list the policies that will be enforced, and the model")
+    sub.add_parser("sync", help="create the store if needed and upload new or changed policies")
+    sub.add_parser("status", help="show the store and whether it matches policies/")
     c = sub.add_parser("check", help="check one file against the policies")
     c.add_argument("file")
-    c.add_argument("--model", default=None)
     c.add_argument("--json", action="store_true")
     h = sub.add_parser("install-hook", help="install the pre-push hook into a git repository")
     h.add_argument("repo")
@@ -383,19 +477,34 @@ def main(argv: list[str] | None = None) -> int:
         print(f"installed {install_hook(args.repo)}")
         return 0
     try:
+        if args.cmd == "sync":
+            cfg = sync()
+            print(f"store {cfg['store']} holds {len(cfg['policies'])} policies; model {cfg['model']}")
+            return 0
         if args.cmd == "status":
-            pols = load_policies()
-            print(f"{len(pols)} policies from {POLICY_DIR} (policy set {policy_fingerprint(pols)}); "
-                  f"model {DEFAULT_MODEL}; OpenRouter key {'present' if os.environ.get('OPENROUTER_API_KEY') else 'MISSING'}")
-            for p in pols.values():
-                print(f"  {p.id} {p.title:<55} {p.severity}")
-            return 0 if is_configured() else 1
+            cfg = load_config()
+            if not cfg.get("store"):
+                print("not set up: run `python compliance.py sync`")
+                return 1
+            client = GeminiClient()
+            store = client.get_store(cfg["store"])
+            docs = client.list_documents(cfg["store"])
+            local = load_policies()
+            print(f"store {store['name']} ({store.get('displayName')}): {store.get('activeDocumentsCount', '?')} active, "
+                  f"{store.get('pendingDocumentsCount', 0)} pending, {store.get('failedDocumentsCount', 0)} failed; model {cfg.get('model')}")
+            remote = {_doc_policy_id(d): d for d in docs}
+            for pid, p in local.items():
+                known = cfg.get("policies", {}).get(pid, {})
+                state = ("missing from store" if pid not in remote else
+                         "out of date (run sync)" if known.get("sha256") != p.sha256 else
+                         remote[pid].get("state", "?").replace("STATE_", "").lower())
+                print(f"  {pid} {p.title:<55} {p.severity:<8} {state}")
+            return 0
         if args.cmd == "check":
-            rep = ComplianceChecker(model=args.model).check_file(
-                args.file, progress=lambda m: print(m, file=sys.stderr))
+            rep = ComplianceChecker().check_file(args.file, progress=lambda m: print(m, file=sys.stderr))
             print(json.dumps(rep.to_dict(), indent=2) if args.json else format_compliance(rep))
             return rep.exit_code
-    except (LLMError, ValueError) as e:
+    except GeminiError as e:
         print(f"error: {e}", file=sys.stderr)
         return 2
     return 0
