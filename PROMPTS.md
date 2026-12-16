@@ -182,3 +182,9 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 ### 2026-12-16 10:04
 
 > Okay, so for this tool, let's build out an MCP connector now. And also we will, don't host it locally. I have a private server. I'll give you credentials to that, connect to that, and host it there later.
+
+### 2026-12-16 10:08
+
+> what tools does it make available to our ai ?
+> 
+> also, in this model, can we prevent the llm api credits to be consumed from our backend instead?
