@@ -2,7 +2,6 @@
 
 1. On the server create `/etc/vulnscan/mcp.env` (mode 600):
    ```
-   OPENROUTER_API_KEY=...
    MCP_AUTH_TOKEN=<output of: openssl rand -hex 32>
    ```
 2. `docker compose -f deploy/docker-compose.yml up -d --build`
@@ -10,3 +9,7 @@
 4. Add it to a client as a remote MCP server: URL `https://<host>/mcp`, header `Authorization: Bearer <MCP_AUTH_TOKEN>`.
 
 The server refuses to start without a 32+ character `MCP_AUTH_TOKEN`.
+
+The server holds no model API key. The reviewing runs on the connecting client's own model:
+through MCP sampling (`scan_python_source`), or, for clients without sampling, in the client's
+own turn via `get_review_plan` + `submit_findings`.

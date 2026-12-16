@@ -188,3 +188,7 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 > what tools does it make available to our ai ?
 > 
 > also, in this model, can we prevent the llm api credits to be consumed from our backend instead?
+
+### 2026-12-16 10:09
+
+> perhaps 3, make it use the user's own llm subscription -- not pay per use credits

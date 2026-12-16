@@ -1,25 +1,37 @@
-"""MCP connector for the vulnerability scanner.
+"""MCP connector for the vulnerability scanner. The model runs on the CLIENT.
 
-Tools exposed to an MCP client (Claude, etc.):
-    scan_python_source(source, filename)  review Python source, return findings
-    list_vulnerability_kinds()            the closed set of kinds a finding can have
+The server holds no model API key and pays for no model calls. The reviewing is
+done by the model of whoever connects (their own Claude / Copilot / ... plan):
+
+  * Clients that support MCP *sampling*: `scan_python_source` runs the full harness
+    (function splitting, system prompt + skill, strict output contract, retries with
+    feedback, merging) and sends every model call back to the client through
+    `sampling/createMessage`. The client may ask its user to approve these requests.
+  * Clients without sampling: the client's own model does the review in its own turn,
+    using `get_review_plan` (units + instructions) and `submit_findings` (the strict
+    contract check). Same result format either way.
+
+Tools:
+    scan_python_source(source, filename)     full review, via the client's model (sampling)
+    get_review_plan(source, filename)        functions to review + instructions (no sampling needed)
+    submit_findings(source, findings, ...)   validate a review against the output contract
+    list_vulnerability_kinds()               the closed set of kinds a finding can have
 
 Run:
-    python mcp_server.py                      stdio, for a local client
-    python mcp_server.py --http               streamable HTTP on 0.0.0.0:8765/mcp (needs MCP_AUTH_TOKEN)
+    python mcp_server.py            stdio, for a local client
+    python mcp_server.py --http     streamable HTTP on 0.0.0.0:8765/mcp (needs MCP_AUTH_TOKEN)
 
-Remote safety:
-  * HTTP mode refuses to start without MCP_AUTH_TOKEN and requires `Authorization: Bearer <token>`
-    on every request (constant-time compare). Put TLS in front of it (see deploy/).
-  * The server never reads files from its own disk: the client sends source text.
-  * Same size / function-count limits as the web page; one scan at a time (tools.ROOT is global).
-  * Errors are returned as short messages; internals stay in the server log.
+Remote safety: HTTP mode refuses to start without MCP_AUTH_TOKEN and requires
+`Authorization: Bearer <token>` (constant-time compare); put TLS in front (see deploy/).
+The server never reads the caller's files: the client sends source text. Errors come
+back as short messages; internals stay in the server log.
 """
 
 from __future__ import annotations
 
 import argparse
 import asyncio
+import concurrent.futures
 import hmac
 import logging
 import os
@@ -29,30 +41,39 @@ import tempfile
 import threading
 from pathlib import Path
 
+from mcp import types
+from mcp.server.fastmcp import Context, FastMCP
+from mcp.shared.exceptions import McpError
+
 import harness
 from extract import extract_units
-from llm import LLMClient, LLMError
-from prompts import KIND_DEFINITIONS
-from schemas import VulnKind
-from webapp import KIND_META, MAX_BYTES, MAX_UNITS, MODEL, SCAN_PASSES, SCAN_TIME_LIMIT, _enrich
-
-from mcp.server.fastmcp import Context, FastMCP
+from llm import LLMError, LLMResponse, LLMTimeoutError, Usage
+from prompts import KIND_DEFINITIONS, SYSTEM_PROMPT
+from schemas import ContractError, DetectionResult, VulnKind
+from webapp import KIND_META, MAX_BYTES, MAX_UNITS, SCAN_PASSES, _enrich
 
 log = logging.getLogger("vulnscan.mcp")
 
-SCAN_LOCK = threading.Lock()          # one scan at a time
-MAX_WAITING = 3                       # scans allowed to queue behind the running one
+SCAN_TIME_LIMIT = int(os.environ.get("MCP_SCAN_TIME_LIMIT", "900"))  # users may approve each request by hand
+SAMPLE_TIMEOUT = int(os.environ.get("MCP_SAMPLE_TIMEOUT", "180"))     # one sampling request
+SAMPLE_WORKERS = int(os.environ.get("MCP_SAMPLE_WORKERS", "2"))       # parallel requests to the client
+SCAN_LOCK = threading.Lock()          # one scan at a time (tools.ROOT is process-global)
+MAX_WAITING = 3
 _waiting = 0
 _waiting_lock = threading.Lock()
 PROGRESS_RX = re.compile(r"^\[(\d+)/(\d+)\]")
 
+# The sampled model gets no tools (the function's code is in the message), so say so.
+NO_TOOLS_NOTE = ("\n\n# Tools in this session\nNo tools are available in this session. "
+                 "Decide from the code you were given and reply with the JSON object only.")
+
 mcp = FastMCP(
     "vulnerability-scanner",
     instructions=(
-        "Finds security vulnerabilities in Python source using an LLM review agent. "
-        "Call scan_python_source with the full source text; it returns findings with a kind, "
-        "CWE and line numbers. Treat findings as leads to verify, not proof. "
-        "A scan can take up to a few minutes."),
+        "Finds security vulnerabilities in Python source. The reviewing is done by your own model: "
+        "scan_python_source asks you (via MCP sampling) to review each function. If sampling is not "
+        "available, call get_review_plan, review each unit yourself following its instructions, then "
+        "call submit_findings once with all findings. Treat findings as leads to verify, not proof."),
     host=os.environ.get("MCP_HOST", "0.0.0.0"),
     port=int(os.environ.get("MCP_PORT", "8765")),
 )
@@ -62,23 +83,76 @@ class ScanRefused(Exception):
     """Input problem the caller can fix; the message is safe to show."""
 
 
-def _validate(source: str) -> int:
+# --------------------------------------------------------------------------
+# A harness-compatible LLM client whose calls go to the MCP client
+# --------------------------------------------------------------------------
+
+class SamplingClient:
+    """Duck-types llm.LLMClient: chat(messages, **params) -> LLMResponse.
+
+    Called from harness worker threads; each call is shipped to the event loop
+    as a sampling/createMessage request to the connected client.
+    """
+
+    model = "client model (MCP sampling)"
+
+    def __init__(self, ctx: Context, loop: asyncio.AbstractEventLoop, timeout: float = SAMPLE_TIMEOUT):
+        self.ctx, self.loop, self.timeout = ctx, loop, timeout
+
+    def chat(self, messages, max_tokens: int = 6000, temperature: float | None = None, **_ignored) -> LLMResponse:
+        system = SYSTEM_PROMPT
+        convo: list[types.SamplingMessage] = []
+        for m in messages:
+            if m["role"] == "system":
+                system = m["content"]
+            elif m["role"] in ("user", "assistant"):
+                convo.append(types.SamplingMessage(
+                    role=m["role"], content=types.TextContent(type="text", text=m.get("content") or "")))
+        coro = self.ctx.session.create_message(
+            convo, max_tokens=max_tokens, system_prompt=system + NO_TOOLS_NOTE, temperature=temperature,
+            include_context="none",
+            model_preferences=types.ModelPreferences(intelligencePriority=0.9, speedPriority=0.3, costPriority=0.1),
+            related_request_id=self.ctx.request_id)
+        fut = asyncio.run_coroutine_threadsafe(coro, self.loop)
+        try:
+            result = fut.result(self.timeout)
+        except concurrent.futures.TimeoutError:
+            fut.cancel()
+            raise LLMTimeoutError(f"the client did not answer a sampling request within {self.timeout}s") from None
+        except McpError as e:  # e.g. the user declined the request
+            raise LLMError(f"the client refused the sampling request: {e.error.message}") from None
+
+        blocks = result.content if isinstance(result.content, list) else [result.content]
+        text = "".join(b.text for b in blocks if isinstance(b, types.TextContent))
+        finish = "length" if result.stopReason == "maxTokens" else "stop"
+        return LLMResponse(content=text, model=result.model or "client", finish_reason=finish, usage=Usage())
+
+
+def _client_can_sample(ctx: Context) -> bool:
+    return ctx.session.check_client_capability(types.ClientCapabilities(sampling=types.SamplingCapability()))
+
+
+# --------------------------------------------------------------------------
+# Shared helpers
+# --------------------------------------------------------------------------
+
+def _units(source: str):
     if not source.strip() or "\x00" in source:
         raise ScanRefused("The source is empty or not text.")
     if len(source.encode("utf-8")) > MAX_BYTES:
         raise ScanRefused(f"Source is too large (limit {MAX_BYTES // 1000} KB).")
-    with tempfile.TemporaryDirectory(prefix="mcpcount-") as d:
+    with tempfile.TemporaryDirectory(prefix="mcpunits-") as d:
         probe = Path(d) / "upload.py"
         probe.write_text(source, encoding="utf-8")
-        total = len(extract_units(probe, root=d))
-    if total == 0:
+        units = extract_units(probe, root=d)
+    if not units:
         raise ScanRefused("No code found in the source.")
-    if total > MAX_UNITS:
-        raise ScanRefused(f"Too many functions ({total}); the limit is {MAX_UNITS}.")
-    return total
+    if len(units) > MAX_UNITS:
+        raise ScanRefused(f"Too many functions ({len(units)}); the limit is {MAX_UNITS}.")
+    return units
 
 
-def _scan_blocking(source: str, filename: str, progress) -> dict:
+def _scan_blocking(source: str, filename: str, client: SamplingClient, progress) -> dict:
     global _waiting
     with _waiting_lock:
         if _waiting >= MAX_WAITING:
@@ -90,11 +164,13 @@ def _scan_blocking(source: str, filename: str, progress) -> dict:
             try:
                 target = tmp / "upload.py"
                 target.write_text(source, encoding="utf-8")
-                client = LLMClient(model=MODEL, timeout=60, max_retries=2, backoff_base=1.0)
-                report = harness.review_file(target, client, harness.READ_ONLY_TOOLS, workers=4,
+                report = harness.review_file(target, client, set(), workers=SAMPLE_WORKERS,
                                              progress=progress, time_limit=SCAN_TIME_LIMIT,
                                              passes=SCAN_PASSES)
-                return _enrich(report.to_dict(), filename)
+                out = _enrich(report.to_dict(), filename)
+                out.pop("hint", None)  # billing hints are about the server's key, which isn't used here
+                out["complete"] = not out["errors"]
+                return out
             finally:
                 shutil.rmtree(tmp, ignore_errors=True)
     finally:
@@ -102,26 +178,31 @@ def _scan_blocking(source: str, filename: str, progress) -> dict:
             _waiting -= 1
 
 
+# --------------------------------------------------------------------------
+# Tools
+# --------------------------------------------------------------------------
+
 @mcp.tool()
 async def scan_python_source(source: str, ctx: Context, filename: str = "snippet.py") -> dict:
-    """Review Python source code for security vulnerabilities.
+    """Review Python source code for security vulnerabilities, using your own model via MCP sampling.
 
-    Use when the user wants a security review of Python code they have pasted or opened.
-    Send the complete file text in `source`; the server cannot read your files.
+    Use when the user wants a security review of Python code. Send the complete file text in
+    `source`; the server cannot read your files. Each function becomes one sampling request to
+    you (your user may be asked to approve them). If your client does not support sampling this
+    tool says so: use get_review_plan and submit_findings instead.
 
     Returns {file, findings: [{kind, label, cwe, line_numbers, function, description}],
-    errors: [...], complete: bool, hint?: str}. `complete` is false when part of the file
-    could not be reviewed (model errors, time limit); then absence of findings proves nothing.
-    Line numbers refer to the submitted source (1-based).
+    errors: [...], complete: bool}. `complete` is false when part of the file could not be
+    reviewed; then absence of findings proves nothing. Line numbers are 1-based in `source`.
     """
     name = Path(filename or "snippet.py").name[:120]
     try:
-        total = _validate(source)
-        LLMClient(model=MODEL)  # fails fast if no API key is configured
+        total = len(_units(source))
     except ScanRefused as e:
         raise ValueError(str(e)) from None
-    except LLMError:
-        raise ValueError("The server has no model API key configured.") from None
+    if not _client_can_sample(ctx):
+        raise ValueError("Your MCP client does not support sampling, so the server cannot borrow your model. "
+                         "Call get_review_plan, review each unit yourself, then call submit_findings.")
 
     loop = asyncio.get_running_loop()
 
@@ -129,11 +210,10 @@ async def scan_python_source(source: str, ctx: Context, filename: str = "snippet
         m = PROGRESS_RX.match(msg)
         if m:
             asyncio.run_coroutine_threadsafe(
-                ctx.report_progress(int(m.group(1)), total, f"reviewed {m.group(1)}/{total} functions"),
-                loop)
+                ctx.report_progress(int(m.group(1)), total, f"reviewed {m.group(1)}/{total} functions"), loop)
 
     try:
-        return await asyncio.to_thread(_scan_blocking, source, name, progress)
+        return await asyncio.to_thread(_scan_blocking, source, name, SamplingClient(ctx, loop), progress)
     except ScanRefused as e:
         raise ValueError(str(e)) from None
     except Exception:
@@ -142,10 +222,52 @@ async def scan_python_source(source: str, ctx: Context, filename: str = "snippet
 
 
 @mcp.tool()
+def get_review_plan(source: str, filename: str = "snippet.py") -> dict:
+    """Split Python source into review units and return the reviewing instructions.
+
+    Use when scan_python_source reports that sampling is unavailable, or when you prefer to do
+    the review in your own turn. Read `instructions` once, review every unit in `units` against
+    it, then call submit_findings with the combined findings (line numbers as in `source`).
+    Does not call any model.
+    """
+    try:
+        units = _units(source)
+    except ScanRefused as e:
+        raise ValueError(str(e)) from None
+    return {
+        "file": Path(filename or "snippet.py").name[:120],
+        "instructions": SYSTEM_PROMPT,
+        "units": [u.to_dict() for u in units],
+        "next_step": "Review each unit, then call submit_findings once with all findings "
+                     '(each {"kind": <one of list_vulnerability_kinds>, "line_numbers": [..]}).',
+    }
+
+
+@mcp.tool()
+def submit_findings(source: str, findings: list[dict], filename: str = "snippet.py") -> dict:
+    """Check a review against the output contract and return it in the scanner's report format.
+
+    Use after reviewing the units from get_review_plan. `findings` is a list of
+    {"kind": <vulnerability kind>, "line_numbers": [1-based lines in source]}.
+    Malformed findings are rejected with a message saying what to fix; resubmit after fixing.
+    """
+    try:
+        result = DetectionResult.from_dict({"findings": findings}, strict=True)
+    except ContractError as e:
+        raise ValueError(f"Findings break the output contract: {e}") from None
+    n = len(source.splitlines())
+    bad = [f.line_numbers for f in result.findings if any(not 1 <= ln <= n for ln in f.line_numbers)]
+    if bad:
+        raise ValueError(f"Line numbers outside the source (1..{n}): {bad}")
+    report = {"file": "", "findings": [f.to_dict() for f in result.findings], "errors": [], "complete": True}
+    return _enrich(report, Path(filename or "snippet.py").name[:120])
+
+
+@mcp.tool()
 def list_vulnerability_kinds() -> list[dict]:
     """List every vulnerability kind a finding can have, with its CWE and a definition.
 
-    Use to interpret results or to explain what the scanner does and does not look for.
+    Use to interpret results, or to pick the `kind` for submit_findings.
     """
     return [{"kind": k.value, "label": KIND_META[k][0], "cwe": KIND_META[k][1],
              "definition": KIND_DEFINITIONS[k]} for k in VulnKind]
