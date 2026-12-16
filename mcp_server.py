@@ -34,6 +34,7 @@ import argparse
 import asyncio
 import concurrent.futures
 import hmac
+import html
 import logging
 import os
 import re
@@ -275,6 +276,39 @@ def list_vulnerability_kinds() -> list[dict]:
 
 
 # --------------------------------------------------------------------------
+# Info page (HTTP mode): how to connect this server to Claude
+# --------------------------------------------------------------------------
+
+CONNECT_PAGE = (Path(__file__).resolve().parent / "web" / "connect.html").read_text(encoding="utf-8")
+HOST_RX = re.compile(r"^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$")
+PAGE_HEADERS = {
+    "Content-Security-Policy": "default-src 'none'; style-src 'unsafe-inline'; img-src data:; "
+                               "base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "no-referrer",
+    "Cache-Control": "public, max-age=300",
+}
+
+
+def _public_url(request) -> str:
+    """The URL clients should add. MCP_PUBLIC_URL wins; else built from the (validated) request host."""
+    if os.environ.get("MCP_PUBLIC_URL"):
+        return os.environ["MCP_PUBLIC_URL"]
+    host = request.headers.get("host", "")
+    if not HOST_RX.match(host):
+        return "https://<this-server>/mcp"
+    scheme = "http" if host.startswith(("localhost", "127.0.0.1")) else "https"
+    return f"{scheme}://{host}/mcp"
+
+
+@mcp.custom_route("/", methods=["GET", "HEAD"])
+async def connect_page(request):
+    from starlette.responses import HTMLResponse
+    page = CONNECT_PAGE.replace("{{MCP_URL}}", html.escape(_public_url(request)))
+    return HTMLResponse(page, headers=PAGE_HEADERS)
+
+
+# --------------------------------------------------------------------------
 # HTTP wrapper with bearer auth
 # --------------------------------------------------------------------------
 
@@ -286,7 +320,8 @@ class BearerAuth:
         self.token = token.encode()
 
     async def __call__(self, scope, receive, send):
-        if scope["type"] == "http":
+        public_page = scope.get("path") == "/" and scope.get("method") in ("GET", "HEAD")
+        if scope["type"] == "http" and not public_page:
             supplied = b""
             for k, v in scope["headers"]:
                 if k == b"authorization" and v[:7].lower() == b"bearer ":

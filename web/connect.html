@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vulnerability scanner · connect it to Claude</title>
+<meta name="description" content="An MCP connector that reviews Python code for security vulnerabilities. Add it to Claude in under a minute.">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%27http://www.w3.org/2000/svg%27 viewBox=%270 0 16 16%27%3E%3Crect x=%273%27 y=%273%27 width=%2710%27 height=%2710%27 rx=%271.5%27 fill=%27%23c2321d%27/%3E%3C/svg%3E">
+<style>
+:root {
+  --paper: #f5f3ee; --card: #fffefb; --ink: #17191f; --muted: #5d6270;
+  --line: #ddd9cd; --accent: #c2321d; --code-bg: #14161b; --code-ink: #e9e7e1;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+* { box-sizing: border-box; }
+body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.6 var(--sans); -webkit-font-smoothing: antialiased; }
+.wrap { width: min(760px, 100% - 40px); margin-inline: auto; }
+header { padding: 64px 0 28px; }
+.eyebrow { font: 600 12px/1 var(--sans); letter-spacing: .14em; text-transform: uppercase; color: #a82a17; margin: 0 0 14px; }
+h1 { font: 600 clamp(30px, 5vw, 44px)/1.12 var(--serif); margin: 0 0 14px; letter-spacing: -.01em; }
+.lede { color: var(--muted); font-size: 18px; margin: 0; max-width: 60ch; }
+.url { margin: 28px 0 0; background: var(--code-bg); color: var(--code-ink); border-radius: 12px; padding: 16px 18px; display: flex; flex-wrap: wrap; gap: 6px 14px; align-items: baseline; }
+.url span { font: 600 11px/1 var(--sans); letter-spacing: .12em; text-transform: uppercase; color: #c3c7d0; }
+.url code { background: none; padding: 0; color: var(--code-ink); font: 15px/1.4 var(--mono); user-select: all; word-break: break-all; }
+section { padding: 30px 0; border-top: 1px solid var(--line); }
+h2 { font: 600 22px/1.25 var(--serif); margin: 0 0 6px; }
+.sub { color: var(--muted); margin: 0 0 18px; }
+ol.steps { list-style: none; counter-reset: s; padding: 0; margin: 0; }
+ol.steps li { counter-increment: s; position: relative; padding: 0 0 14px 42px; }
+ol.steps li::before { content: counter(s); position: absolute; left: 0; top: 1px; width: 26px; height: 26px; border-radius: 50%; background: var(--ink); color: var(--paper); font: 600 13px/26px var(--sans); text-align: center; }
+b { font-weight: 600; }
+code { font-family: var(--mono); font-size: .9em; background: #ebe8dd; padding: .1em .35em; border-radius: 5px; }
+pre { background: var(--code-bg); color: var(--code-ink); border-radius: 12px; padding: 16px 18px; overflow-x: auto; margin: 8px 0 0; font: 14px/1.5 var(--mono); }
+pre code { background: none; padding: 0; color: inherit; user-select: all; }
+.note { color: var(--muted); font-size: 14.5px; margin: 10px 0 0; }
+.prompts { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.prompts li { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px 16px; font-style: italic; }
+table { width: 100%; border-collapse: collapse; font-size: 15px; }
+td { padding: 10px 0; border-bottom: 1px solid var(--line); vertical-align: top; }
+td:first-child { padding-right: 18px; white-space: nowrap; }
+footer { padding: 26px 0 60px; color: var(--muted); font-size: 14px; border-top: 1px solid var(--line); }
+@media (max-width: 560px) { td:first-child { white-space: normal; } header { padding-top: 40px; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <p class="eyebrow">MCP connector</p>
+    <h1>Security review for your Python, inside Claude.</h1>
+    <p class="lede">Add this connector and ask Claude to scan a file. You get each vulnerability with its CWE and the exact lines. The review runs on your own Claude plan; this server holds no model and no API key.</p>
+    <div class="url"><span>Server URL</span><code>{{MCP_URL}}</code></div>
+  </header>
+
+  <section>
+    <h2>Claude on the web, desktop or mobile</h2>
+    <p class="sub">Custom connectors are added once and follow your account across devices.</p>
+    <ol class="steps">
+      <li>Open <b>Settings → Connectors</b> in Claude.</li>
+      <li>Choose <b>Add custom connector</b>.</li>
+      <li>Name it <code>Vulnerability scanner</code> and paste the server URL above. Leave the OAuth fields empty; no sign-in is needed.</li>
+      <li>In a chat, open the tools menu and make sure the connector is switched on.</li>
+    </ol>
+    <p class="note">On Team and Enterprise plans an owner may need to add the connector for the organization first.</p>
+  </section>
+
+  <section>
+    <h2>Claude Code</h2>
+    <p class="sub">Run this once in your terminal:</p>
+    <pre><code>claude mcp add --transport http vulnscan {{MCP_URL}}</code></pre>
+    <p class="note">Add <code>--scope user</code> to make it available in every project. Check it with <code>claude mcp list</code>.</p>
+  </section>
+
+  <section>
+    <h2>Try it</h2>
+    <p class="sub">Paste or attach a Python file, then ask:</p>
+    <ul class="prompts">
+      <li>Scan this file for security vulnerabilities with the vulnerability scanner.</li>
+      <li>Use the vulnerability scanner on app.py and explain how to fix each finding.</li>
+    </ul>
+  </section>
+
+  <section>
+    <h2>What Claude can call</h2>
+    <table>
+      <tr><td><code>scan_python_source</code></td><td>Full review. Each function is sent back to your Claude for analysis (MCP sampling); you may be asked to approve these requests.</td></tr>
+      <tr><td><code>get_review_plan</code></td><td>Splits the file into functions and returns the review checklist, for clients that cannot do sampling. Claude then reviews the code in its own turn.</td></tr>
+      <tr><td><code>submit_findings</code></td><td>Checks Claude's findings against a strict format (known kinds, real line numbers) and adds CWE labels.</td></tr>
+      <tr><td><code>list_vulnerability_kinds</code></td><td>The 15 kinds it reports, from SQL injection to race conditions, with CWE ids.</td></tr>
+    </table>
+    <p class="note">Python only. Up to 200 KB and 80 functions per file. Findings are leads to verify, not proof.</p>
+  </section>
+
+  <section>
+    <h2>Your code</h2>
+    <p class="sub" style="margin:0">Code you send is processed in memory for the scan and not stored. Requests travel over HTTPS. The analysis itself happens on your Claude account, under your own plan and data settings.</p>
+  </section>
+
+  <footer>Endpoint: <code>{{MCP_URL}}</code> · streamable HTTP · no authentication</footer>
+</div>
+</body>
+</html>

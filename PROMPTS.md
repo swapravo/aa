@@ -210,3 +210,7 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 ### 2026-12-16 10:22
 
 > no host it publicly
+
+### 2026-12-16 10:29
+
+> lets add a small isntructional/info page to help the user connect it to their claude
