@@ -15,6 +15,7 @@ from __future__ import annotations
 import json
 import os
 import random
+import re
 import socket
 import time
 import urllib.error
@@ -51,6 +52,17 @@ class GeminiReply:
     raw: dict = field(repr=False, default_factory=dict)
 
 
+def _quota_exhausted(code: int, text: str) -> bool:
+    """A 429 for a daily quota will not clear by waiting seconds: fail at once instead of retrying."""
+    return code == 429 and bool(re.search(r"PerDay|per day|daily", text, re.I))
+
+
+def _retry_delay(text: str) -> float | None:
+    """Gemini puts the wait for per-minute limits in the error body: "retryDelay": "37s"."""
+    m = re.search(r'"retryDelay"\s*:\s*"(\d+(?:\.\d+)?)s"', text)
+    return min(float(m.group(1)), 60.0) if m else None
+
+
 class GeminiClient:
     def __init__(self, api_key: str | None = None, timeout: float = 120, max_retries: int = 4,
                  backoff_base: float = 1.5, base_url: str | None = None):
@@ -78,9 +90,9 @@ class GeminiClient:
                 msg = _error_message(text) or e.reason
                 last = GeminiError(f"Gemini API {method} {url.split('?')[0].replace(self.base, '')} "
                                    f"failed [{e.code}]: {msg}", e.code, text)
-                if e.code not in RETRYABLE or attempt == self.max_retries:
+                if e.code not in RETRYABLE or attempt == self.max_retries or _quota_exhausted(e.code, text):
                     raise last from None
-                wait = _retry_after(e.headers) or self._backoff(attempt)
+                wait = _retry_after(e.headers) or _retry_delay(text) or self._backoff(attempt)
             except (urllib.error.URLError, socket.timeout, TimeoutError, ConnectionError) as e:
                 last = GeminiError(f"Gemini API unreachable: {e}")
                 if attempt == self.max_retries:
