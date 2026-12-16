@@ -1,0 +1,10 @@
+services:
+  vulnscan-mcp:
+    build: ..
+    restart: unless-stopped
+    env_file: /etc/vulnscan/mcp.env      # OPENROUTER_API_KEY=... and MCP_AUTH_TOKEN=... (chmod 600)
+    ports: ["127.0.0.1:8765:8765"]       # bind to loopback; expose via the TLS proxy below
+    read_only: true
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]

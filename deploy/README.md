@@ -1,0 +1,12 @@
+# Deploying the MCP connector to your own server
+
+1. On the server create `/etc/vulnscan/mcp.env` (mode 600):
+   ```
+   OPENROUTER_API_KEY=...
+   MCP_AUTH_TOKEN=<output of: openssl rand -hex 32>
+   ```
+2. `docker compose -f deploy/docker-compose.yml up -d --build`
+3. Put TLS in front (`deploy/Caddyfile`, or any proxy). The app itself speaks plain HTTP on 127.0.0.1:8765.
+4. Add it to a client as a remote MCP server: URL `https://<host>/mcp`, header `Authorization: Bearer <MCP_AUTH_TOKEN>`.
+
+The server refuses to start without a 32+ character `MCP_AUTH_TOKEN`.
