@@ -322,13 +322,23 @@ def _numbered(lines: list[CodeLine] | list[tuple[int, str]], limit: int | None =
 
 def build_change_message(u: ChangeUnit, sources: dict[str, str] | None = None) -> str:
     c = u.commit
-    parts = [
+    return "\n".join([
         f"Review this change and reply following the output contract for change review mode.\n",
         f"Commit {c.short} by {c.author} on {c.date}: {c.subject!r}",
         f"File: {u.inp.file}",
         "",
         "## Target function after the commit",
         f"```json\n{u.inp.to_json()}\n```",
+        change_context(u, sources),
+    ])
+
+
+def change_context(u: ChangeUnit, sources: dict[str, str] | None = None) -> str:
+    """Everything about the change except the target itself: changed lines, old version,
+    diff, imports and the related functions from the call graph."""
+    c = u.commit
+    parts = [
+        f"Commit {c.short} by {c.author} on {c.date}: {c.subject!r}",
         f"Lines of the target changed by this commit: {u.changed}",
         "",
         "## Target function before the commit",
@@ -394,6 +404,7 @@ class GitScanReport:
     findings: list[ChangeFinding]
     notes: list[str]
     seconds: float
+    compliance: "object | None" = None     # compliance.ComplianceReport when policies were checked
 
     @property
     def errors(self) -> list[tuple[ChangeUnit, UnitReport]]:
@@ -401,7 +412,11 @@ class GitScanReport:
 
     @property
     def exit_code(self) -> int:
-        return 2 if self.errors else (1 if self.findings else 0)
+        """0 clean, 1 introduced vulnerability or critical/high policy violation, 2 incomplete."""
+        codes = [2 if self.errors else (1 if self.findings else 0)]
+        if self.compliance is not None:
+            codes.append(self.compliance.exit_code)
+        return 2 if 2 in codes else max(codes)
 
     def to_dict(self) -> dict:
         return {
@@ -414,6 +429,7 @@ class GitScanReport:
                        for u, r in self.errors],
             "notes": self.notes,
             "seconds": round(self.seconds, 1),
+            **({"compliance": self.compliance.to_dict()} if self.compliance is not None else {}),
         }
 
 
@@ -480,8 +496,12 @@ def finding_from(u: ChangeUnit, f) -> "ChangeFinding":
 def scan_repo(path: str | Path, client: LLMClient, max_commits: int = 10, rev_range: str | None = None,
               workers: int = 2, max_tokens: int = 6000, use_skill: bool = True, passes: int = 1,
               time_limit: float | None = None, progress=lambda m: None,
-              max_units: int | None = None, subpath: str | None = None) -> GitScanReport:
-    """Review every commit in range. Raises GitError if path is not in a git repository."""
+              max_units: int | None = None, subpath: str | None = None,
+              compliance=None, security: bool = True) -> GitScanReport:
+    """Review every commit in range. Raises GitError if path is not in a git repository.
+
+    compliance: a compliance.ComplianceChecker to also check each change against the
+    organization's policies; security=False skips the vulnerability review (client may be None)."""
     t0 = time.monotonic()
     deadline = t0 + time_limit if time_limit else None
     prep = prepare(path, max_commits, rev_range, progress, max_units, subpath)
@@ -503,17 +523,28 @@ def scan_repo(path: str | Path, client: LLMClient, max_commits: int = 10, rev_ra
         progress(f"[{n}/{len(units)}] {u.label} -> {res}  [{rep.seconds:.0f}s]")
         return rep
 
-    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
-        reports = list(pool.map(work, units))
+    reports: list[UnitReport] = []
+    if security:
+        with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+            reports = list(pool.map(work, units))
+
+    comp = None
+    if compliance is not None:
+        comp = compliance.check_units([(u.inp, change_context(u, prep.sources.get(u.commit.sha))) for u in units],
+                                      progress=progress,
+                                      time_limit=max(1.0, deadline - time.monotonic()) if deadline else None)
+        comp.labels = {i: {"commit": u.commit.sha, "subject": u.commit.subject} for i, u in enumerate(units)}
 
     findings = [finding_from(u, f) for u, rep in zip(units, reports) for f in rep.findings]
-    return GitScanReport(str(repo), client.model, commits, list(zip(units, reports)), findings, notes,
-                         time.monotonic() - t0)
+    return GitScanReport(str(repo), client.model if security else "-", commits, list(zip(units, reports)),
+                         findings, notes, time.monotonic() - t0, comp)
 
 
 def format_git_report(rep: GitScanReport) -> str:
-    out = [f"\n{rep.repo}: {len(rep.commits)} commit(s), {len(rep.units)} changed function(s) reviewed "
-           f"with {rep.model} in {rep.seconds:.0f}s, {len(rep.findings)} vulnerability(ies) introduced\n"]
+    out = []
+    if rep.units or rep.compliance is None:
+        out.append(f"\n{rep.repo}: {len(rep.commits)} commit(s), {len(rep.units)} changed function(s) reviewed "
+                   f"with {rep.model} in {rep.seconds:.0f}s, {len(rep.findings)} vulnerability(ies) introduced\n")
     for i, f in enumerate(rep.findings, 1):
         out.append(f"[{i}] {f.kind}  introduced in {f.commit[:10]} {f.subject[:60]!r}")
         out.append(f"    {f.file}:{f.function}  line(s) {', '.join(map(str, f.line_numbers))}")
@@ -527,7 +558,27 @@ def format_git_report(rep: GitScanReport) -> str:
         out.append(f"!! could not review {u.label}: {r.error}")
     if rep.errors:
         out.append("!! commit review is incomplete: some introduced vulnerabilities may be missing.")
+    if rep.compliance is not None:
+        from compliance import format_compliance
+        out.append(format_compliance(rep.compliance, "Policy compliance of these commits"))
     return "\n".join(out)
+
+
+def compliance_checker(disabled: bool = False, required: bool = False, log=lambda m: print(m, file=sys.stderr)):
+    """The policy checker when it is set up (store synced, Gemini key present), else None."""
+    if disabled:
+        return None
+    import compliance
+    if not compliance.is_configured():
+        if required:
+            sys.exit("Policy compliance is not set up: add GEMINI_API_KEY to .env and run `python compliance.py sync`.")
+        log("policy compliance: not set up (no Gemini store/key), skipped")
+        return None
+    try:
+        return compliance.ComplianceChecker()
+    except Exception as e:  # never let the policy check break the vulnerability scan
+        log(f"policy compliance: unavailable ({e}), skipped")
+        return None
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -542,14 +593,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--time-limit", type=float, default=None)
     ap.add_argument("--no-skill", action="store_true")
     ap.add_argument("--json", action="store_true")
+    ap.add_argument("--no-compliance", action="store_true", help="skip the organizational policy check")
+    ap.add_argument("--compliance-only", action="store_true", help="only check policies, not vulnerabilities")
     args = ap.parse_args(argv)
-    if not os.environ.get("OPENROUTER_API_KEY"):
-        sys.exit("Set OPENROUTER_API_KEY in .env or the environment.")
-    client = LLMClient(model=args.model, timeout=args.timeout, max_retries=4, backoff_base=1.0)
+    checker = compliance_checker(args.no_compliance, required=args.compliance_only)
+    security = not args.compliance_only
+    client = None
+    if security:
+        if not os.environ.get("OPENROUTER_API_KEY"):
+            sys.exit("Set OPENROUTER_API_KEY in .env or the environment.")
+        client = LLMClient(model=args.model, timeout=args.timeout, max_retries=4, backoff_base=1.0)
     try:
         rep = scan_repo(args.path, client, args.commits, args.rev_range, args.workers,
                         use_skill=not args.no_skill, passes=args.passes, time_limit=args.time_limit,
-                        progress=lambda m: print(m, file=sys.stderr, flush=True))
+                        progress=lambda m: print(m, file=sys.stderr, flush=True),
+                        compliance=checker, security=security)
     except GitError as e:
         sys.exit(str(e))
     print(json.dumps(rep.to_dict(), indent=2) if args.json else format_git_report(rep))

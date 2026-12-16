@@ -309,6 +309,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--no-git", action="store_true", help="skip the commit-by-commit review")
     ap.add_argument("--commits", type=int, default=5, help="recent commits to review when in a git repo (default 5; 0 = all)")
     ap.add_argument("--range", dest="rev_range", help="review this revision range instead, e.g. main..feature")
+    ap.add_argument("--no-compliance", action="store_true", help="skip the organizational policy check")
     args = ap.parse_args(argv)
 
     if not os.environ.get("OPENROUTER_API_KEY"):
@@ -329,18 +330,21 @@ def main(argv: list[str] | None = None) -> int:
         sys.exit("A folder can only be reviewed commit by commit, and it is not inside a git repository "
                  "(or git is missing). Pass a file to review it whole.")
 
-    rep = None
+    checker = gitscan.compliance_checker(args.no_compliance, log=progress)
+    rep = comp = None
     if target.is_file():
         rep = review_file(target, client, allowed, args.workers, args.max_tool_rounds,
                           progress=progress, verbose=args.verbose, use_skill=not args.no_skill,
                           time_limit=args.time_limit, passes=args.passes)
+        if checker:
+            comp = checker.check_file(target, progress=progress, time_limit=args.time_limit)
     git_rep = None
     if repo is not None:
         progress(f"git repository found at {repo}: reviewing commits one by one")
         try:
             git_rep = gitscan.scan_repo(target, client, args.commits, args.rev_range, args.workers,
                                         use_skill=not args.no_skill, passes=args.passes,
-                                        time_limit=args.time_limit, progress=progress)
+                                        time_limit=args.time_limit, progress=progress, compliance=checker)
         except gitscan.GitError as e:
             progress(f"commit review skipped: {e}")
     elif not args.no_git:
@@ -348,18 +352,23 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.json:
         out = rep.to_dict() if rep else {}
+        if comp:
+            out["compliance"] = comp.to_dict()
         if git_rep:
             out["git"] = git_rep.to_dict()
         print(json.dumps(out, indent=2))
     else:
         if rep:
             print(format_report(rep))
+        if comp:
+            from compliance import format_compliance
+            print(format_compliance(comp))
         if git_rep:
             print(gitscan.format_git_report(git_rep))
     if args.expected and rep:
         key = DetectionResult.from_json(Path(args.expected).read_text())
         print(("\n" if not args.json else "") + score(rep, key), file=sys.stderr if args.json else sys.stdout)
-    codes = [r.exit_code for r in (rep, git_rep) if r]
+    codes = [r.exit_code for r in (rep, comp, git_rep) if r]
     return 2 if 2 in codes else max(codes, default=0)
 
 
