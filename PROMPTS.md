@@ -218,3 +218,9 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 ### 2026-12-16 10:40
 
 > add instructions for cursor as well
+
+### 2026-12-16 11:52
+
+> Let's improve the functionality of this security vulnerability scanner. Every time we operate on a project, assume that it might be a Git repo as well, and check for the presence of it. And if there is a Git repo, in that case, also check things commit by commit. 
+> 
+> Some changes in conjunction with the functions where it fetches its inputs from, or the functions it gives its outputs to, might create a vulnerability. As a result, create an AST to find the correlation between, or the way two functions are related, and find whether this particular change in Git commit creates a vulnerability or not.

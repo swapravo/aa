@@ -139,6 +139,35 @@ SYSTEM_PROMPT = build_system_prompt()
 SYSTEM_PROMPT_NO_SKILL = build_system_prompt(include_skill=False)
 
 
+CHANGE_REVIEW_ADDENDUM = """
+
+# Change review mode (overrides the task above where they differ)
+This review is about ONE CHANGE from a git commit, not about the whole function. You are given:
+- the target function as it is after the commit (the same JSON input as above), with the list of its lines that the commit added or modified (a pure deletion is marked at the line where it happened);
+- the target's previous version (before the commit), or a note that it is new;
+- the diff of the change;
+- related functions from the same snapshot of the project, found with a call graph: callers, which pass data into the target and use what it returns, and callees, which the target gets data from or hands data to. Each heading says how it is related and at which call-site lines.
+
+Decide whether this change creates or enables a security vulnerability, inside the target or through how data flows between the target and the related functions. Follow the data across the call sites. Typical cases:
+- a callee stops sanitising, validating or escaping, and a caller passes user input to a sink with the result;
+- the target starts forwarding request data to a callee whose sink was only safe while it received constants;
+- an authorisation or ownership check is removed or bypassed, and a caller relies on it;
+- a return value that used to be safe is not any more, and a caller uses it in a query, a path, a command or a page.
+
+Rules for this mode:
+1. Report only vulnerabilities that the change introduces or makes reachable. Problems that existed before and that the change neither touches nor makes worse are out of scope.
+2. Cite line numbers of the target function only (new version), preferring the changed lines that cause the problem. If none of the target's changed lines cause it, there is no finding for this change.
+3. Related functions are context: never cite their line numbers. Instead give each finding "related_functions": the names, exactly as written in their headings (for example "app.py:download"), of the related functions where the tainted input enters or where the dangerous sink sits. Use [] when the problem is entirely inside the target.
+4. No tools are available in this mode; everything you need is in the message. Weigh the context you were given, and do not guess about code you cannot see.
+
+Output for this mode: exactly {"findings": [{"kind": "...", "line_numbers": [...], "related_functions": [...]}]}. "related_functions" is the only key added to the contract. If the change introduces no vulnerability, reply {"findings": []}.
+"""
+
+
+def build_change_system_prompt(use_skill: bool = True) -> str:
+    return (SYSTEM_PROMPT if use_skill else SYSTEM_PROMPT_NO_SKILL) + CHANGE_REVIEW_ADDENDUM
+
+
 def build_user_message(inp: FunctionInput) -> str:
     """The function to review, as the JSON block the contract defines."""
     return ("Review this function and reply following the output contract.\n\n"

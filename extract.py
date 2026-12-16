@@ -79,11 +79,17 @@ def extract_units(path: str | Path, root: str | Path | None = None) -> list[Func
     """Read a file and return the units to review. `file` is relative to root."""
     p = Path(path)
     text = p.read_text(encoding="utf-8", errors="replace")
+    file = str(p.resolve().relative_to(Path(root).resolve())) if root else p.name
+    return extract_units_from_text(text, file)
+
+
+def extract_units_from_text(text: str, file: str) -> list[FunctionInput]:
+    """Same as extract_units, for source that is not on disk (e.g. a file at a git commit).
+    `file` is the name to record and decides the language by its suffix."""
     lines = text.splitlines()
     if not any(l.strip() for l in lines):
         return []
-    file = str(p.resolve().relative_to(Path(root).resolve())) if root else p.name
-    language = LANGUAGES.get(p.suffix.lower())
+    language = LANGUAGES.get(Path(file).suffix.lower())
     if language == "python":
         try:
             return _python_units(text, lines, file)

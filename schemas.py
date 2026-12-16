@@ -125,6 +125,9 @@ class VulnKind(str, Enum):
 class Finding:
     kind: VulnKind
     line_numbers: list[int]
+    # Change review only: the related functions (callers/callees shown as context)
+    # where the tainted input comes from or the dangerous sink sits.
+    related_functions: list[str] = field(default_factory=list)
 
     def __post_init__(self):
         if not isinstance(self.kind, VulnKind):
@@ -140,7 +143,10 @@ class Finding:
         self.line_numbers = sorted(set(self.line_numbers))
 
     def to_dict(self) -> dict:
-        return {"kind": self.kind.value, "line_numbers": self.line_numbers}
+        d = {"kind": self.kind.value, "line_numbers": self.line_numbers}
+        if self.related_functions:
+            d["related_functions"] = self.related_functions
+        return d
 
 
 @dataclass
@@ -148,8 +154,12 @@ class DetectionResult:
     findings: list[Finding] = field(default_factory=list)
 
     @classmethod
-    def from_dict(cls, d: dict, strict: bool = True) -> "DetectionResult":
-        """strict=True also rejects keys the contract does not define."""
+    def from_dict(cls, d: dict, strict: bool = True,
+                  related_allowed: set[str] | None = None) -> "DetectionResult":
+        """strict=True also rejects keys the contract does not define.
+
+        related_allowed switches on change-review mode: each finding may also carry
+        "related_functions", a list of names that must all be in related_allowed."""
         if not isinstance(d, dict) or not isinstance(d.get("findings"), list):
             raise ContractError('output must be an object with a "findings" list')
         if strict and set(d) != {"findings"}:
@@ -159,14 +169,25 @@ class DetectionResult:
         for i, f in enumerate(d["findings"]):
             if not isinstance(f, dict):
                 raise ContractError(f"findings[{i}] must be an object")
-            if strict and set(f) != {"kind", "line_numbers"}:
-                raise ContractError(f'findings[{i}] must have exactly "kind" and "line_numbers", '
-                                    f"got {sorted(f)}")
+            required = {"kind", "line_numbers"}
+            optional = {"related_functions"} if related_allowed is not None else set()
+            if strict and not (required <= set(f) <= required | optional):
+                allowed_keys = '"kind" and "line_numbers"' + (
+                    ' (and optionally "related_functions")' if optional else "")
+                raise ContractError(f"findings[{i}] must have exactly {allowed_keys}, got {sorted(f)}")
             try:
                 ln = f["line_numbers"]
                 if not isinstance(ln, list):
                     raise ContractError("line_numbers must be a list")
-                out.append(Finding(f["kind"], ln))
+                rel = f.get("related_functions", []) if related_allowed is not None else []
+                if not isinstance(rel, list) or not all(isinstance(r, str) for r in rel):
+                    raise ContractError("related_functions must be a list of function names")
+                unknown = [r for r in rel if r not in related_allowed] if rel else []
+                if unknown:
+                    names = ", ".join(sorted(related_allowed)) or "(none were given)"
+                    raise ContractError(f"related_functions {unknown} were not among the related "
+                                        f"functions you were shown: {names}")
+                out.append(Finding(f["kind"], ln, sorted(set(rel))))
             except KeyError as e:
                 raise ContractError(f"findings[{i}] is missing {e}") from e
             except ContractError as e:
@@ -174,9 +195,10 @@ class DetectionResult:
         return cls(out)
 
     @classmethod
-    def from_json(cls, s: str, strict: bool = True) -> "DetectionResult":
+    def from_json(cls, s: str, strict: bool = True,
+                  related_allowed: set[str] | None = None) -> "DetectionResult":
         """Parse model output. Tolerates a ```json fenced block around the JSON."""
-        return cls.from_dict(_loads(_strip_fences(s)), strict)
+        return cls.from_dict(_loads(_strip_fences(s)), strict, related_allowed)
 
     def validate_against(self, inp: FunctionInput) -> "DetectionResult":
         """Reject findings that point at lines the function does not contain."""

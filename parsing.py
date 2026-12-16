@@ -94,12 +94,14 @@ def _parse_tool_call(raw: Any, index: int,
 
 
 def parse_agent_response(resp: LLMResponse, inp: FunctionInput | None = None,
-                         allowed_tools: set[str] | None = None) -> AgentTurn:
+                         allowed_tools: set[str] | None = None,
+                         related_allowed: set[str] | None = None) -> AgentTurn:
     """Turn an LLMResponse into an AgentTurn, or raise MalformedOutputError.
 
     Pass the FunctionInput that was reviewed so cited line numbers can be
     checked against it. allowed_tools restricts which registered tools may be
-    called (None = all); a call to any other tool is rejected.
+    called (None = all); a call to any other tool is rejected. related_allowed
+    turns on change-review mode (findings may name related functions, from this set).
     """
     if resp.finish_reason == "length":
         raise MalformedOutputError(
@@ -122,7 +124,7 @@ def parse_agent_response(resp: LLMResponse, inp: FunctionInput | None = None,
         raise MalformedOutputError(
             ["the reply was empty: it had no tool calls and no JSON answer"])
     try:
-        result = DetectionResult.from_json(text)
+        result = DetectionResult.from_json(text, related_allowed=related_allowed)
         if inp is not None:
             result.validate_against(inp)
     except ContractError as e:
@@ -135,7 +137,7 @@ def parse_agent_response(resp: LLMResponse, inp: FunctionInput | None = None,
 # --------------------------------------------------------------------------
 
 def call_llm(client: LLMClient, messages: list[dict], inp: FunctionInput | None = None,
-             allowed_tools: set[str] | None = None,
+             allowed_tools: set[str] | None = None, related_allowed: set[str] | None = None,
              **params: Any) -> tuple[AgentTurn, LLMResponse]:
     """Send messages to the model and parse the reply against the contracts.
 
@@ -152,4 +154,4 @@ def call_llm(client: LLMClient, messages: list[dict], inp: FunctionInput | None 
     if offered:
         params["tools"] = offered
     resp = client.chat(messages, **params)
-    return parse_agent_response(resp, inp, allowed_tools), resp
+    return parse_agent_response(resp, inp, allowed_tools, related_allowed), resp

@@ -61,11 +61,16 @@ class UnitReport:
 def analyze_unit(client: LLMClient, inp: FunctionInput, allowed_tools: set[str],
                  max_tool_rounds: int = 6, max_rejections: int = 3,
                  max_tokens: int = 6000, use_skill: bool = True, deadline: float | None = None,
-                 temperature: float = 0.0, log=lambda msg: None) -> UnitReport:
-    """Review one function. Never raises: failures come back in UnitReport.error."""
+                 temperature: float = 0.0, log=lambda msg: None,
+                 messages: list[dict] | None = None,
+                 related_allowed: set[str] | None = None) -> UnitReport:
+    """Review one function. Never raises: failures come back in UnitReport.error.
+
+    `messages` replaces the default system+function prompt (used by change review);
+    `related_allowed` lets findings name those related functions (see schemas)."""
     t0 = time.monotonic()
     rep = UnitReport(inp.name or "?", inp.lines[0].line, inp.lines[-1].line)
-    messages = build_messages(inp, use_skill)
+    messages = list(messages) if messages else build_messages(inp, use_skill)
     rounds, budget_notice_sent = 0, False
 
     def done(error: str | None = None) -> UnitReport:
@@ -83,6 +88,7 @@ def analyze_unit(client: LLMClient, inp: FunctionInput, allowed_tools: set[str],
         try:
             turn, resp = call_llm(client, messages, inp,
                                   allowed_tools=set() if out_of_rounds else allowed_tools,
+                                  related_allowed=related_allowed,
                                   max_tokens=max_tokens, temperature=temperature)
         except MalformedOutputError as e:
             rep.rejected_replies += 1
@@ -115,10 +121,11 @@ def merge_findings(passes: list[list[Finding]]) -> list[Finding]:
     for f in (f for p in passes for f in p):
         for i, m in enumerate(merged):
             if m.kind == f.kind and set(m.line_numbers) & set(f.line_numbers):
-                merged[i] = Finding(m.kind, sorted(set(m.line_numbers) | set(f.line_numbers)))
+                merged[i] = Finding(m.kind, sorted(set(m.line_numbers) | set(f.line_numbers)),
+                                    sorted(set(m.related_functions) | set(f.related_functions)))
                 break
         else:
-            merged.append(Finding(f.kind, list(f.line_numbers)))
+            merged.append(Finding(f.kind, list(f.line_numbers), list(f.related_functions)))
     return merged
 
 
@@ -284,8 +291,10 @@ def score(rep: FileReport, expected: DetectionResult) -> str:
 # --------------------------------------------------------------------------
 
 def main(argv: list[str] | None = None) -> int:
-    ap = argparse.ArgumentParser(description="Find security vulnerabilities in a file.")
-    ap.add_argument("file")
+    ap = argparse.ArgumentParser(
+        description="Find security vulnerabilities in a file or project. If the path is inside a git "
+                    "repository, recent commits are also reviewed one by one for vulnerabilities they introduce.")
+    ap.add_argument("path", help="a file to review, or a folder inside a git repository (commit review only)")
     ap.add_argument("--model", default=DEFAULT_MODEL)
     ap.add_argument("--workers", type=int, default=2, help="functions reviewed in parallel (default 2)")
     ap.add_argument("--max-tool-rounds", type=int, default=6, help="tool-use rounds per function")
@@ -297,6 +306,9 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--json", action="store_true", help="print the report as JSON")
     ap.add_argument("--expected", metavar="FILE", help="answer key (output-contract JSON) to score against")
     ap.add_argument("-v", "--verbose", action="store_true", help="show tool calls and rejected replies")
+    ap.add_argument("--no-git", action="store_true", help="skip the commit-by-commit review")
+    ap.add_argument("--commits", type=int, default=5, help="recent commits to review when in a git repo (default 5; 0 = all)")
+    ap.add_argument("--range", dest="rev_range", help="review this revision range instead, e.g. main..feature")
     args = ap.parse_args(argv)
 
     if not os.environ.get("OPENROUTER_API_KEY"):
@@ -307,22 +319,48 @@ def main(argv: list[str] | None = None) -> int:
     def progress(msg: str) -> None:
         print(msg, file=sys.stderr, flush=True)
 
-    try:
-        rep = review_file(args.file, client, allowed, args.workers, args.max_tool_rounds,
-                          progress=progress, verbose=args.verbose, use_skill=not args.no_skill, time_limit=args.time_limit,
-                          passes=args.passes)
-    except FileNotFoundError as e:
-        sys.exit(str(e))
+    import gitscan  # imported here: gitscan imports this module
+
+    target = Path(args.path)
+    if not target.exists():
+        sys.exit(f"no such file or folder: {target}")
+    repo = None if args.no_git else gitscan.find_repo(target)
+    if target.is_dir() and repo is None:
+        sys.exit("A folder can only be reviewed commit by commit, and it is not inside a git repository "
+                 "(or git is missing). Pass a file to review it whole.")
+
+    rep = None
+    if target.is_file():
+        rep = review_file(target, client, allowed, args.workers, args.max_tool_rounds,
+                          progress=progress, verbose=args.verbose, use_skill=not args.no_skill,
+                          time_limit=args.time_limit, passes=args.passes)
+    git_rep = None
+    if repo is not None:
+        progress(f"git repository found at {repo}: reviewing commits one by one")
+        try:
+            git_rep = gitscan.scan_repo(target, client, args.commits, args.rev_range, args.workers,
+                                        use_skill=not args.no_skill, passes=args.passes,
+                                        time_limit=args.time_limit, progress=progress)
+        except gitscan.GitError as e:
+            progress(f"commit review skipped: {e}")
+    elif not args.no_git:
+        progress("not a git repository: commit review skipped")
 
     if args.json:
-        out = rep.to_dict()
+        out = rep.to_dict() if rep else {}
+        if git_rep:
+            out["git"] = git_rep.to_dict()
         print(json.dumps(out, indent=2))
     else:
-        print(format_report(rep))
-    if args.expected:
+        if rep:
+            print(format_report(rep))
+        if git_rep:
+            print(gitscan.format_git_report(git_rep))
+    if args.expected and rep:
         key = DetectionResult.from_json(Path(args.expected).read_text())
         print(("\n" if not args.json else "") + score(rep, key), file=sys.stderr if args.json else sys.stdout)
-    return rep.exit_code
+    codes = [r.exit_code for r in (rep, git_rep) if r]
+    return 2 if 2 in codes else max(codes, default=0)
 
 
 if __name__ == "__main__":
