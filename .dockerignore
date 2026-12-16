@@ -3,3 +3,4 @@
 .git
 __pycache__
 PROMPTS.md
+deploy/mcp.env

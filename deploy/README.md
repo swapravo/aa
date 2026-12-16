@@ -1,6 +1,6 @@
 # Deploying the MCP connector to your own server
 
-1. On the server create `/etc/vulnscan/mcp.env` (mode 600):
+1. On the server create `deploy/mcp.env` (mode 600; gitignored):
    ```
    MCP_AUTH_TOKEN=<output of: openssl rand -hex 32>
    ```
