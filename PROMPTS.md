@@ -206,3 +206,7 @@ Every prompt passed to Claude in this project, in order. API keys are redacted. 
 > <status>completed</status>
 > <summary>Background command "for h in dec.mgraph.dev jfk.mgraph.dev mgraph.dev temp.mgraph.dev; do echo "$h: $(dig +short $h A @1.1.1.1 | tr '\n' ' ')"; done; dig +short NS mgraph.dev @1.1.1.1; ssh -o BatchMode=yes swapravo@103.160.107.9 'cat /etc/nginx/sites-enabled/jfk.mgraph.dev; ls -la /etc/letsencrypt/live 2&gt;&amp;1 | head; which certbot; ls -ld /etc/nginx/sites-available /etc/nginx/sites-enabled'" completed (exit code 0)</summary>
 > </task-notification>
+
+### 2026-12-16 10:22
+
+> no host it publicly

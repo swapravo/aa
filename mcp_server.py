@@ -22,7 +22,8 @@ Run:
     python mcp_server.py --http     streamable HTTP on 0.0.0.0:8765/mcp (needs MCP_AUTH_TOKEN)
 
 Remote safety: HTTP mode refuses to start without MCP_AUTH_TOKEN and requires
-`Authorization: Bearer <token>` (constant-time compare); put TLS in front (see deploy/).
+`Authorization: Bearer <token>` (constant-time compare), unless MCP_PUBLIC=1 opts into open
+access (safe to offer because no model key lives here). Put TLS in front (see deploy/).
 The server never reads the caller's files: the client sends source text. Errors come
 back as short messages; internals stay in the server log.
 """
@@ -300,6 +301,11 @@ class BearerAuth:
 
 
 def build_http_app():
+    if os.environ.get("MCP_PUBLIC") == "1":
+        # Open to anyone. Acceptable because the server holds no model key: every model call
+        # runs on the caller's own model. Size/queue limits still apply; rate-limit at the proxy.
+        log.warning("MCP_PUBLIC=1: serving without authentication")
+        return mcp.streamable_http_app()
     token = os.environ.get("MCP_AUTH_TOKEN", "")
     if len(token) < 32:
         raise SystemExit("Refusing to start: set MCP_AUTH_TOKEN to a random string of 32+ characters "
